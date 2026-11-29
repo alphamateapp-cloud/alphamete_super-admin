@@ -369,7 +369,7 @@ export default function App() {
             <footer>© 2026 Alpha Mate · App Administration</footer>
           </section>
         ) : active === 'Device, IP & Location Security' ? (
-          <DeviceSecurity permissions={access.permissions} isOwner={access.isOwner} />
+          <DeviceSecurity />
         ) : active === 'User Management' ? (
           <UserManagement />
         ) : active === 'Live & Party Management' ? (
