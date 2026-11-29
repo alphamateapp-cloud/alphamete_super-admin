@@ -1,5 +1,5 @@
 import { auth } from './adminFirebase';
-const API_BASE = (import.meta.env.VITE_RAILWAY_API_URL || '').replace(/\\/$/, '');
+const API_BASE = (import.meta.env.VITE_RAILWAY_API_URL || '').replace(/\/+$/, '');
 async function request(method: string, path: string, body?: unknown) {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in with an authorized Alpha Mate administrator account.');
