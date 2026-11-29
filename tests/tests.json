@@ -1,0 +1,78 @@
+[
+  {
+    "name": "Approved Admin 2 account can enter when activated",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "approved email allowlist",
+      "email authentication",
+      "active admin access record",
+      "shared Firestore dashboard"
+    ],
+    "description": "An approved email account with an active admin_access record can authenticate and open Admin 2.",
+    "steps": [
+      "Sign in using faiziromeo102@gmail.com or Officialdevelopersk@gmail.com",
+      "Complete the secure email sign-in link",
+      "Open Dashboard"
+    ],
+    "expected": "The verified approved account enters Admin 2 and sees only its assigned menus."
+  },
+  {
+    "name": "Unapproved account is rejected",
+    "viewport": "mobile",
+    "covers": [
+      "unapproved account denial",
+      "backend access enforcement"
+    ],
+    "description": "An authenticated email outside the two approved Admin 2 addresses cannot load the workspace.",
+    "steps": [
+      "Sign in using an email not in the Admin 2 allowlist",
+      "Attempt to load the dashboard"
+    ],
+    "expected": "The API rejects access and protected dashboard data is not returned."
+  },
+  {
+    "name": "Approved but inactive account is rejected",
+    "viewport": "desktop",
+    "covers": [
+      "admin activation check",
+      "inactive account denial"
+    ],
+    "description": "An approved email without an active admin_access record cannot enter the workspace.",
+    "steps": [
+      "Sign in using an approved email without an active admin_access record",
+      "Attempt to load the dashboard"
+    ],
+    "expected": "The API denies access until the Super Admin activates the account and assigns permissions."
+  },
+  {
+    "name": "Sub-admin only sees granted menus",
+    "viewport": "desktop",
+    "covers": [
+      "menu visibility filtering",
+      "hidden menu absence"
+    ],
+    "description": "An active approved sub-admin sees only Dashboard and menus listed in the active access document.",
+    "setup": [
+      "Create an active admin_access record for an approved email with User Management visible and no other menus"
+    ],
+    "steps": [
+      "Sign in as the approved sub-admin",
+      "Inspect the sidebar"
+    ],
+    "expected": "Dashboard and User Management appear; all other menus are absent."
+  },
+  {
+    "name": "Dashboard uses verified data only",
+    "viewport": "mobile",
+    "covers": [
+      "live Firestore user count",
+      "no fabricated dashboard metrics"
+    ],
+    "description": "Only verified values are shown as numbers; unavailable source metrics remain blank indicators.",
+    "steps": [
+      "Open the dashboard"
+    ],
+    "expected": "Total Users is read from Firestore and unavailable live, party, reels, coin and VIP metrics show an em dash."
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "methods": [
+    "email"
+  ],
+  "headline": "Alpha Mate Admin",
+  "subtitle": "Secure email verification for authorized Alpha Mate administrators.",
+  "style": {
+    "mode": "dark",
+    "accentColor": "#9b5cff",
+    "backgroundColor": "#100b18",
+    "panelColor": "#1b1227",
+    "textColor": "#f6f0ff",
+    "fontFamily": "Inter, system-ui, sans-serif",
+    "borderRadius": 14
+  }
+}
