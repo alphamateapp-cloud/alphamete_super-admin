@@ -17,6 +17,7 @@ import SupportManagement from './SupportManagement';
 import StaffAccessManagement from './StaffAccessManagement';
 import AuditLogs from './AuditLogs';
 import AppSettings from './AppSettings';
+import LiveDataModule from './LiveDataModule';
 import {
   Activity,
   BarChart3,
@@ -311,9 +312,7 @@ export default function App() {
                     <span>{label}</span>
                     <strong>{value}</strong>
                     <small>
-                      {label === 'Total Users'
-                        ? 'Live Firestore count'
-                        : 'Not connected to a verified data source'}
+                      {value === '—' ? 'No verified source value' : 'Shared Firestore data'}
                     </small>
                   </div>
                 </article>
@@ -380,25 +379,25 @@ export default function App() {
         ) : active === 'Agency Management' ? (
           <AgencyManagement section={active} />
         ) : active === 'Store Management' ? (
-          <StoreManagement section={active} />
+          <LiveDataModule title="Store Management" moduleKey="store" />
         ) : active === 'Moderator Management' ? (
-          <ModeratorManagement />
+          <LiveDataModule title="Moderator Management" moduleKey="moderation" />
         ) : active === 'Gift Management' ? (
           <GiftManagement />
         ) : active === 'Coins & Wallet' ? (
           <CoinWalletManagement />
         ) : active === 'VIP & Level Management' ? (
-          <VipLevelManagement />
+          <LiveDataModule title="VIP & Level Management" moduleKey="vip" />
         ) : active === 'Transactions & Payments' ? (
-          <TransactionManagement />
+          <LiveDataModule title="Transactions & Payments" moduleKey="transactions" />
         ) : active === 'Support & Complaints' ? (
-          <SupportManagement />
+          <LiveDataModule title="Support & Complaints" moduleKey="support" />
         ) : active === 'Admin & Staff Management' || active === 'Roles & Permissions' ? (
-          <StaffAccessManagement onAccessChange={() => {}} />
+          <LiveDataModule title="Admin & Staff Management" moduleKey="staff" />
         ) : active === 'Audit Logs' ? (
-          <AuditLogs />
+          <LiveDataModule title="Audit Logs" moduleKey="audit" />
         ) : active === 'App Settings' ? (
-          <AppSettings />
+          <LiveDataModule title="App Settings" moduleKey="settings" />
         ) : (
           <section className="content">
             <div className="module-panel">

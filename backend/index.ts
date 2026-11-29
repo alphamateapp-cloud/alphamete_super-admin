@@ -82,8 +82,62 @@ function normalizeLive(collection:string,id:string,d:Record<string,unknown>){
  return {collection,id,host,username:String(first(d,['username','userName','handle','hostUsername'],first(nested,['username','userName','handle'],host))),uid,uniqueId:String(first(d,['hostUniqueId','uniqueId','userUniqueId','publicId','host_unique_id'],first(nested,['uniqueId','userUniqueId','publicId'],''))),avatarUrl:String(first(d,['hostAvatar','hostPhotoURL','hostPhotoUrl','avatarUrl','photoURL','photoUrl','profileImage','profileImageUrl','dp','image','hostDp'],first(nested,['photoURL','photoUrl','avatar','avatarUrl','profileImage','image','dp'],''))),roomName:String(first(d,['roomName','partyName','title','name','topic'],'')),type,users:Number(first(d,['viewerCount','viewers','currentUsers','participantCount','users','onlineCount','memberCount'],0))||0,capacity:Number(first(d,['capacity','maxUsers','seatCount','maxParticipants'],0))||0,scoreA:Number(first(d,['scoreA','teamAScore','leftScore','hostScore'],0))||0,scoreB:Number(first(d,['scoreB','teamBScore','rightScore','opponentScore'],0))||0,country:String(first(d,['country','countryName'],'')),status:ended?'Ended':suspended?'Suspended':'Active',started,reason:String(first(d,['adminReason','suspensionReason','moderationReason'],'')),rawFields:Object.keys(d)};
 }
 export const handler=router({
+
+'GET /api/admin/module-data/:module':[requireAuth(),async({user,params})=>{
+ const email=String(user?.email||'').trim().toLowerCase();
+ if(!email)return json({ok:false,error:'verified_email_required'},403);
+ try{
+  const access=await getSubAdminAccess(email);
+  if(!access)return json({ok:false,error:'not_authorized'},403);
+  const moduleName=String(params.module||'');
+  const {firestore}=await getAdminFirestore();
+  const take=async(name:string,limit=500)=>{const snap=await firestore.collection(name).limit(limit).get();return snap.docs.map(doc=>({id:doc.id,...doc.data()}));};
+  let collections:string[]=[];
+  let records:Record<string,unknown>[]=[];
+  let note='';
+  if(moduleName==='store'){
+   collections=['gifts','advancedGifts'];
+  }else if(moduleName==='moderation'){
+   collections=['adminActions','security_events'];
+  }else if(moduleName==='vip'){
+   const users=await take('users',5000);
+   records=users.filter((u:any)=>Number(u.vipLevel??u.vip??0)>0||Number(u.level??u.currentLevel??0)>0);
+   return json({ok:true,module:moduleName,collections:['users'],records,count:records.length,readOnly:true});
+  }else if(moduleName==='transactions'){
+   collections=['giftTransactions','agencyTransactions','coin_transactions'];
+  }else if(moduleName==='staff'){
+   collections=['admin_access'];
+  }else if(moduleName==='audit'){
+   collections=['adminActions','security_events'];
+  }else if(moduleName==='support'){
+   note='No support-ticket collection or support-ticket writer was found in the supplied Alpha Mate app source. This section cannot show real tickets until the app writes them to a defined Firestore collection.';
+  }else if(moduleName==='settings'){
+   note='No app-settings Firestore collection or settings schema was found in the supplied Alpha Mate app source. This section is not connected to a verified data source.';
+  }else{
+   return json({ok:false,error:'unknown_module'},404);
+  }
+  for(const collectionName of collections){
+   try{
+    const rows=await take(collectionName,collectionName==='adminActions'?1000:500);
+    records.push(...rows.map(row=>({...row,_sourceCollection:collectionName})));
+   }catch(error){
+    console.error('Module collection read failed:',collectionName,error instanceof Error?error.message:'unknown');
+   }
+  }
+  records.sort((a:any,b:any)=>{
+   const stamp=(x:any)=>{const v=x.createdAt??x.updatedAt??x.timestamp??x.created_at??0;return typeof v==='number'?v:typeof v?.toMillis==='function'?v.toMillis():Date.parse(String(v))||0;};
+   return stamp(b)-stamp(a);
+  });
+  return json({ok:true,module:moduleName,collections,records,count:records.length,readOnly:true,note});
+ }catch(error){
+  const d=safeErrorDetails(error);
+  console.error('Admin module data read failed:',params.module,d);
+  return json({ok:false,error:'module_data_read_failed',...d},503);
+ }
+}],
+
 'GET /api/admin/access':[requireAuth(),async({user})=>{const email=String(user?.email||'').trim().toLowerCase();if(!email)return json({ok:false,error:'verified_email_required'},403);try{const access=await getSubAdminAccess(email);return access?json(access):json({ok:false,error:'not_authorized'},403);}catch(e){console.error('Access lookup failed:',e instanceof Error?e.message:'unknown');return json({ok:false,error:'access_lookup_failed'},503);}}],
-'GET /api/admin/dashboard':[requireAuth(),async({user})=>{const email=String(user?.email||'').trim().toLowerCase();if(!email)return json({ok:false,error:'verified_email_required'},403);try{const access=await getSubAdminAccess(email);if(!access)return json({ok:false,error:'not_authorized'},403);const{firestore,projectId}=await getAdminFirestore();const cols=await firestore.listCollections();const usersCol=firestore.collection('users');const usersSnap=await usersCol.limit(5000).get();const totalUsers=usersSnap.size;let totalCoins=0;let vipUsers=0;for(const doc of usersSnap.docs){const d=doc.data() as Record<string,unknown>;totalCoins+=Math.max(0,Number(d.coins??d.coinBalance??d.diamonds??0)||0);if(Number(d.vipLevel??d.vip??0)>0)vipUsers++;}const liveCols=cols.filter(c=>LIVE_COLLECTION_RE.test(c.id));const reelCols=cols.filter(c=>REEL_COLLECTION_RE.test(c.id)&&!REEL_AUX_RE.test(c.id));let liveUsers=0;let partyRooms=0;let reels=0;for(const col of liveCols){const snap=await col.limit(1000).get();for(const doc of snap.docs){const d=doc.data() as Record<string,unknown>;const status=String(d.status??d.roomStatus??d.state??'').toLowerCase();if(d.isEnded===true||d.isLive===false||/ended|closed|finished|deleted/.test(status))continue;partyRooms++;liveUsers+=Math.max(0,Number(d.viewerCount??d.viewers??d.currentUsers??d.participantCount??d.users??d.onlineCount??d.memberCount??0)||0);}}for(const col of reelCols){const count=await col.count().get();reels+=count.data().count;}return json({totalUsers,liveUsers,partyRooms,reels,totalCoins,vipUsers,projectId});}catch(e){console.error('Dashboard read failed:',e instanceof Error?e.message:'unknown');return json({ok:false,error:'dashboard_read_failed',message:e instanceof Error?e.message:'Unknown dashboard error'},503);}}],
+'GET /api/admin/dashboard':[requireAuth(),async({user})=>{const email=String(user?.email||'').trim().toLowerCase();if(!email)return json({ok:false,error:'verified_email_required'},403);try{const access=await getSubAdminAccess(email);if(!access)return json({ok:false,error:'not_authorized'},403);const{firestore,projectId}=await getAdminFirestore();const cols=await firestore.listCollections();const usersCol=firestore.collection('users');const usersSnap=await usersCol.limit(5000).get();const totalUsers=usersSnap.size;let totalCoins=0;let vipUsers=0;for(const doc of usersSnap.docs){const d=doc.data() as Record<string,unknown>;totalCoins+=Math.max(0,Number(d.coins??d.coinBalance??d.diamonds??0)||0);if(Number(d.vipLevel??d.vip??0)>0)vipUsers++;}const roomCols=['partyRooms','liveStreams'];let liveUsers=0;let partyRooms=0;for(const name of roomCols){const snap=await firestore.collection(name).limit(1000).get();for(const doc of snap.docs){const d=doc.data() as Record<string,unknown>;const status=String(d.status??d.roomStatus??d.state??'').toLowerCase();if(d.isEnded===true||d.isLive===false||/ended|closed|finished|deleted/.test(status))continue;partyRooms++;liveUsers+=Math.max(0,Number(d.viewerCount??d.viewers??d.currentUsers??d.participantCount??d.users??d.onlineCount??d.memberCount??0)||0);}}const reelCount=await firestore.collection('reels').count().get();const reels=reelCount.data().count;return json({totalUsers,liveUsers,partyRooms,reels,totalCoins,vipUsers,projectId});}catch(e){console.error('Dashboard read failed:',e instanceof Error?e.message:'unknown');return json({ok:false,error:'dashboard_read_failed',message:e instanceof Error?e.message:'Unknown dashboard error'},503);}}],
 'GET /api/admin/advanced-gifts':[requireAuth(),permissionGuard('Gift Management','View'),async()=>{try{const{firestore}=await getAdminFirestore();const snap=await firestore.collection('advancedGifts').limit(1000).get();const gifts=snap.docs.map(d=>{const x=d.data() as Record<string,unknown>;const status=String(x.status||x.publishStatus||'draft').toLowerCase();const media=String(x.optimizedFileUrl||x.animationUrl||x.assetUrl||x.downloadUrl||x.originalFileUrl||'');const active=['published','active','enabled','show','visible','approved'].includes(status)&&!!media;return{id:d.id,...x,sourceCollection:'advancedGifts',coins:Number(x.coins||x.costInCoins||0),order:Number(x.priority||x.order||50),status:active?'Active':'Inactive',show:active,assetUrl:media,animationUrl:media,iconUrl:String(x.thumbnailUrl||x.previewImageUrl||x.iconUrl||''),format:String(x.format||'WEBM').toUpperCase(),duration:Math.max(1,Math.round(Number(x.durationMs||x.duration||3000)/1000)),special:x.isTestGift?'Special':'Normal'};}).sort((a:any,b:any)=>a.order-b.order);return json({ok:true,gifts,count:gifts.length});}catch(error){const d=safeErrorDetails(error);return json({ok:false,error:'advanced_gift_catalog_read_failed',...d},503);}}],
 'PUT /api/admin/advanced-gifts/:id':[requireAuth(),permissionGuard('Gift Management','Manage'),async({params,body})=>{try{const data=(body&&typeof body==='object'?body:{}) as Record<string,unknown>;const{firestore}=await getAdminFirestore();const ref=firestore.collection('advancedGifts').doc(params.id);const snap=await ref.get();if(!snap.exists)return json({ok:false,error:'advanced_gift_not_found'},404);const patch:Record<string,unknown>={updatedAt:new Date().toISOString()};if(data.name!==undefined)patch.name=String(data.name);if(data.coins!==undefined){const n=Number(data.coins);if(!Number.isSafeInteger(n)||n<1)return json({ok:false,error:'invalid_coin_value'},400);patch.coins=n;}if(data.category!==undefined)patch.category=String(data.category);if(data.icon!==undefined)patch.icon=String(data.icon);if(data.order!==undefined)patch.priority=Math.max(1,Math.min(100,Number(data.order)||50));if(data.status!==undefined)patch.status=String(data.status)==='Active'?'published':'disabled';if(data.show===false)patch.status='disabled';if(data.show===true&&data.status===undefined)patch.status='published';if(data.description!==undefined)patch.description=String(data.description);await ref.set(patch,{merge:true});const saved=await ref.get();return json({ok:true,gift:{id:saved.id,...saved.data()}});}catch(error){const d=safeErrorDetails(error);return json({ok:false,error:'advanced_gift_update_failed',...d},503);}}],
 'DELETE /api/admin/advanced-gifts/:id':[requireAuth(),permissionGuard('Gift Management','Manage'),async({params})=>{try{const{firestore}=await getAdminFirestore();const ref=firestore.collection('advancedGifts').doc(params.id);if(!(await ref.get()).exists)return json({ok:false,error:'advanced_gift_not_found'},404);await ref.delete();return json({ok:true,deleted:true});}catch(error){const d=safeErrorDetails(error);return json({ok:false,error:'advanced_gift_delete_failed',...d},503);}}],
