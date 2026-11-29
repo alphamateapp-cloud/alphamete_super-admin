@@ -17,7 +17,6 @@ import SupportManagement from './SupportManagement';
 import StaffAccessManagement from './StaffAccessManagement';
 import AuditLogs from './AuditLogs';
 import AppSettings from './AppSettings';
-import LiveDataModule from './LiveDataModule';
 import {
   Activity,
   BarChart3,
@@ -379,25 +378,25 @@ export default function App() {
         ) : active === 'Agency Management' ? (
           <AgencyManagement section={active} />
         ) : active === 'Store Management' ? (
-          <LiveDataModule title="Store Management" moduleKey="store" />
+          <StoreManagement />
         ) : active === 'Moderator Management' ? (
-          <LiveDataModule title="Moderator Management" moduleKey="moderation" />
+          <ModeratorManagement />
         ) : active === 'Gift Management' ? (
           <GiftManagement />
         ) : active === 'Coins & Wallet' ? (
           <CoinWalletManagement />
         ) : active === 'VIP & Level Management' ? (
-          <LiveDataModule title="VIP & Level Management" moduleKey="vip" />
+          <VipLevelManagement />
         ) : active === 'Transactions & Payments' ? (
-          <LiveDataModule title="Transactions & Payments" moduleKey="transactions" />
+          <TransactionManagement />
         ) : active === 'Support & Complaints' ? (
-          <LiveDataModule title="Support & Complaints" moduleKey="support" />
+          <SupportManagement />
         ) : active === 'Admin & Staff Management' || active === 'Roles & Permissions' ? (
-          <LiveDataModule title="Admin & Staff Management" moduleKey="staff" />
+          <StaffAccessManagement onAccessChange={() => {}} />
         ) : active === 'Audit Logs' ? (
-          <LiveDataModule title="Audit Logs" moduleKey="audit" />
+          <AuditLogs />
         ) : active === 'App Settings' ? (
-          <LiveDataModule title="App Settings" moduleKey="settings" />
+          <AppSettings />
         ) : (
           <section className="content">
             <div className="module-panel">

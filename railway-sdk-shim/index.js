@@ -35,6 +35,7 @@ export function requireAuth() {
         email_verified: decoded.email_verified === true,
         name: decoded.name || '', picture: decoded.picture || ''
       };
+      if (!ctx.user.email_verified) return json({ ok: false, error: 'email_not_verified' }, 403);
       return next();
     } catch {
       return json({ ok: false, error: 'invalid_auth_token', message: 'Firebase token verification failed.' }, 401);

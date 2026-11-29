@@ -1,1 +1,6 @@
-{"name":"@appdeploy/sdk","version":"1.0.0","type":"module","main":"index.js","exports":"./index.js"}
+{
+  "name": "@appdeploy/sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./index.js"
+}
