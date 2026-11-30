@@ -126,7 +126,7 @@ export default function GiftManagement() {
       if (pendingFile) {
         const dataBase64 = await readBase64(pendingFile);
         const contentType = pendingFile.type || 'application/octet-stream';
-        const kind = contentType === 'image/png' ? 'icon' : 'animation';
+        const kind = contentType.startsWith('image/') ? 'icon' : 'animation';
         const mediaResponse = await api.post('/api/admin/gifts/media', {
           giftId: savedGiftId, filename: pendingFile.name, contentType, kind, base64: dataBase64
         });
