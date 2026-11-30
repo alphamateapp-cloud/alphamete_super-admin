@@ -5,10 +5,16 @@ import { Gift, Plus, Search, Edit3, Copy, Trash2, Check, Pause, Play, RefreshCw,
 type GiftRecord = {
   id: string; name: string; category: string; coins: number; reward: number; level: number;
   special: string; status: string; order: number; show: boolean; format: string; duration: number;
-  description: string; assetName: string; assetUrl: string; assetPath?: string; animationMode?: string; icon: string; animationType: string; sourceCollection?: string; thumbnailUrl?: string; animationUrl?: string;
+  description: string; assetName: string; assetUrl: string; assetPath?: string; animationMode?: string; icon?: string; animationType: string; sourceCollection?: string; thumbnailUrl?: string; animationUrl?: string; iconUrl?: string; imageUrl?: string; iconPath?: string;
 };
 type CategoryRecord = { id?: string; name: string; order?: number };
 const defaultCategories = ['Popular', 'Love', 'Luxury', 'Festival', 'Special', 'Event', 'Lucky', 'PK Battle', 'Others'];
+const normalizeCategories = (raw: unknown): CategoryRecord[] => {
+  if (!Array.isArray(raw) || !raw.length) return defaultCategories.map((name, order) => ({ name, order }));
+  return raw
+    .map((item, idx) => typeof item === 'string' ? { name: item, order: idx } : { id: (item as CategoryRecord).id, name: String((item as CategoryRecord).name || ''), order: Number((item as CategoryRecord).order ?? idx) })
+    .filter(c => Boolean(c.name));
+};
 const createGiftId = () => 'GFT-' + (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
   ? crypto.randomUUID()
   : String(Date.now()) + '-' + Math.random().toString(36).slice(2, 10));
@@ -23,9 +29,10 @@ const icons: Record<string, string> = {
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Request failed. Please try again.';
 
-export default function GiftManagement() {
+export default function GiftManagement({ section = 'Gift Management' }: { section?: string }) {
   const [items, setItems] = useState<GiftRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>(defaultCategories.map((name, order) => ({ name, order })));
+  const [confirmDeleteGift, setConfirmDeleteGift] = useState<GiftRecord | null>(null);
   const [cat, setCat] = useState('All');
   const [tab, setTab] = useState('All Gifts');
   const [query, setQuery] = useState('');
@@ -51,13 +58,29 @@ export default function GiftManagement() {
       if (!response.data?.ok) throw new Error(response.data?.message || response.data?.error || 'Could not load gift catalog.');
       setItems((response.data.gifts || []) as GiftRecord[]);
       if (Array.isArray(response.data.categories) && response.data.categories.length) {
-        setCategories(response.data.categories as CategoryRecord[]);
+        setCategories(normalizeCategories(response.data.categories));
       }
     } catch (error) {
       notify('Gift catalog load failed: ' + errorText(error));
     } finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (section === 'Add New Gift') {
+      setDraft(blankGift(items.length + 1));
+      setPendingFile(null);
+      setPane('Gift Details');
+      setCategoryOpen(false);
+    } else if (section === 'Gift Categories') {
+      setCat('All');
+      setTab('All Gifts');
+      setCategoryOpen(true);
+    } else if (section === 'All Gifts') {
+      setCat('All');
+      setTab('All Gifts');
+      setCategoryOpen(false);
+    }
+  }, [section]);
 
   const filtered = useMemo(() => items.filter(g =>
     (g.name + ' ' + g.id + ' ' + g.category).toLowerCase().includes(query.toLowerCase()) &&
@@ -155,12 +178,12 @@ export default function GiftManagement() {
     finally { setWorkingId(''); }
   };
   const deleteGift = async (gift: GiftRecord) => {
-    if (!window.confirm('Delete ' + gift.name + '? This cannot be undone.')) return;
     setWorkingId(gift.id);
     try {
       const response = await api.delete((gift.sourceCollection === 'advancedGifts' ? '/api/admin/advanced-gifts/' : '/api/admin/gifts/') + encodeURIComponent(gift.id));
       if (!response.data?.ok) throw new Error(response.data?.error || 'Delete failed.');
       setItems(old => old.filter(item => item.id !== gift.id)); setSelected(old => old.filter(id => id !== gift.id));
+      setConfirmDeleteGift(null);
       notify('Gift deleted from Firebase.'); if (draft?.id === gift.id) setDraft(null);
     } catch (error) { notify(errorText(error)); }
     finally { setWorkingId(''); }
@@ -178,7 +201,13 @@ export default function GiftManagement() {
     try {
       const response = await api.put('/api/admin/gift-categories', { name, order: categories.length });
       if (!response.data?.ok) throw new Error(response.data?.error || 'Category could not be created.');
-      setCategories(old => [...old, response.data.category as CategoryRecord]);
+      if (Array.isArray(response.data.categories) && response.data.categories.length) {
+        setCategories(normalizeCategories(response.data.categories));
+      } else if (response.data.category) {
+        setCategories(old => [...old, response.data.category as CategoryRecord]);
+      } else {
+        setCategories(old => old.some(c => c.name === name) ? old : [...old, { name, order: old.length }]);
+      }
       setCat(name); setNewCategory(''); setCategoryOpen(false); notify('Gift category saved.');
     } catch (error) { notify(errorText(error)); }
   };
@@ -212,7 +241,7 @@ export default function GiftManagement() {
     <div className="ga-cats"><button className={cat==='All'?'active':''} onClick={()=>setCat('All')}><strong><Grid2X2/></strong><small>All · {items.length}</small></button>{categoryNames.map(name=><button key={name} className={cat===name?'active':''} onClick={()=>setCat(name)}><strong>{icons[name]||'🎁'}</strong><small>{name} · {items.filter(x=>x.category===name).length}</small></button>)}</div>
     <div className="ga-tabs">{['All Gifts','Active','Inactive','Special','Level Locked','Event'].map(name=><button key={name} className={tab===name?'active':''} onClick={()=>{setTab(name);setPage(1)}}>{name} ({name==='All Gifts'?counts.all:name==='Active'?counts.active:name==='Inactive'?counts.inactive:name==='Special'?counts.special:name==='Event'?counts.event:counts.locked})</button>)}</div>
     <div className="ga-filter"><label><Search size={15}/><input value={query} onChange={e=>{setQuery(e.target.value);setPage(1)}} placeholder="Search gift name or ID..."/></label><select value={cat} onChange={e=>setCat(e.target.value)}><option>All</option>{categoryNames.map(name=><option key={name}>{name}</option>)}</select><select value={tab} onChange={e=>setTab(e.target.value)}>{['All Gifts','Active','Inactive','Special','Level Locked','Event'].map(name=><option key={name}>{name}</option>)}</select><button onClick={()=>{void load();setQuery('');setCat('All');setTab('All Gifts');setPage(1)}}><RefreshCw size={13}/> Refresh</button></div>
-    <div className="ga-layout"><section className="ga-box"><div className="ga-scroll"><table className="ga-table"><thead><tr><th><input type="checkbox" checked={rows.length>0&&rows.every(x=>selected.includes(x.id))} onChange={e=>setSelected(e.target.checked?[...new Set([...selected,...rows.map(x=>x.id)])]:selected.filter(id=>!rows.some(x=>x.id===id)))}/></th><th>#</th><th>Preview</th><th>Gift Name</th><th>Category</th><th>Coins Value</th><th>Level Restriction</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((gift,index)=><tr key={gift.id} className={draft?.id===gift.id?'selected':''} onClick={()=>{setDraft({...gift});setPendingFile(null);setPane('Gift Details')}}><td><input type="checkbox" checked={selected.includes(gift.id)} onClick={e=>e.stopPropagation()} onChange={e=>setSelected(old=>e.target.checked?[...old,gift.id]:old.filter(id=>id!==gift.id))}/></td><td>{(page-1)*pageSize+index+1}</td><td><span className="ga-thumb">{preview(gift)}</span></td><td><b>{gift.name}</b><small>ID: {gift.id}</small></td><td><span className="ga-chip">{gift.category}</span></td><td>🪙 {Number(gift.coins).toLocaleString()}</td><td>{gift.level?'Lv. '+gift.level+'+':'None'}</td><td><span className={gift.status==='Active'?'ga-active':'ga-inactive'}>{gift.status}</span></td><td><div className="ga-actions"><button title="Edit" onClick={e=>{e.stopPropagation();setDraft({...gift});setPendingFile(null);setPane('Gift Details')}}><Edit3 size={13}/></button><button title="Duplicate" onClick={e=>{e.stopPropagation();void duplicateGift(gift)}}><Copy size={13}/></button><button title="Pause / Activate" disabled={workingId===gift.id} onClick={e=>{e.stopPropagation();void toggleStatus(gift)}}>{gift.status==='Active'?<Pause size={13}/>:<Play size={13}/>}</button><button title="Delete" disabled={workingId===gift.id} onClick={e=>{e.stopPropagation();void deleteGift(gift)}}><Trash2 size={13}/></button></div></td></tr>)}</tbody></table>{loading&&<p className="ga-muted">Loading gifts from Firebase…</p>}{!loading&&!rows.length&&<p className="ga-muted">No gifts found. Create the first gift to populate the catalog.</p>}</div>
+    <div className="ga-layout"><section className="ga-box"><div className="ga-scroll"><table className="ga-table"><thead><tr><th><input type="checkbox" checked={rows.length>0&&rows.every(x=>selected.includes(x.id))} onChange={e=>setSelected(e.target.checked?[...new Set([...selected,...rows.map(x=>x.id)])]:selected.filter(id=>!rows.some(x=>x.id===id)))}/></th><th>#</th><th>Preview</th><th>Gift Name</th><th>Category</th><th>Coins Value</th><th>Level Restriction</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((gift,index)=><tr key={gift.id} className={draft?.id===gift.id?'selected':''} onClick={()=>{setDraft({...gift});setPendingFile(null);setPane('Gift Details')}}><td><input type="checkbox" checked={selected.includes(gift.id)} onClick={e=>e.stopPropagation()} onChange={e=>setSelected(old=>e.target.checked?[...old,gift.id]:old.filter(id=>id!==gift.id))}/></td><td>{(page-1)*pageSize+index+1}</td><td><span className="ga-thumb">{preview(gift)}</span></td><td><b>{gift.name}</b><small>ID: {gift.id}</small></td><td><span className="ga-chip">{gift.category}</span></td><td>🪙 {Number(gift.coins).toLocaleString()}</td><td>{gift.level?'Lv. '+gift.level+'+':'None'}</td><td><span className={gift.status==='Active'?'ga-active':'ga-inactive'}>{gift.status}</span></td><td><div className="ga-actions"><button title="Edit" onClick={e=>{e.stopPropagation();setDraft({...gift});setPendingFile(null);setPane('Gift Details')}}><Edit3 size={13}/></button><button title="Duplicate" onClick={e=>{e.stopPropagation();void duplicateGift(gift)}}><Copy size={13}/></button><button title="Pause / Activate" disabled={workingId===gift.id} onClick={e=>{e.stopPropagation();void toggleStatus(gift)}}>{gift.status==='Active'?<Pause size={13}/>:<Play size={13}/>}</button><button title="Delete" disabled={workingId===gift.id} onClick={e=>{e.stopPropagation();setConfirmDeleteGift(gift)}}><Trash2 size={13}/></button></div></td></tr>)}</tbody></table>{loading&&<p className="ga-muted">Loading gifts from Firebase…</p>}{!loading&&!rows.length&&<p className="ga-muted">No gifts found in Firestore for this filter (0 records).</p>}</div>
     <footer className="ga-footer"><span>Showing {filtered.length?(page-1)*pageSize+1:0}–{Math.min(page*pageSize,filtered.length)} of {filtered.length} gifts</span><div className="ga-pager"><button onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={page===1}><ChevronLeft size={13}/></button>{Array.from({length:Math.min(pages,5)},(_,i)=>i+1).map(n=><button key={n} className={page===n?'active':''} onClick={()=>setPage(n)}>{n}</button>)}<button onClick={()=>setPage(p=>Math.min(pages,p+1))} disabled={page===pages}><ChevronRight size={13}/></button></div><label>Rows <select value={pageSize} onChange={e=>{setPageSize(Number(e.target.value));setPage(1)}} style={{background:'#170f25',color:'white'}}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label></footer>
     {selected.length>0&&<footer className="ga-footer"><span>{selected.length} selected</span><button className="ga-outline" disabled={saving} onClick={()=>void bulkToggle()}>Activate / Pause Selected</button><button className="ga-outline" onClick={()=>setSelected([])}>Clear</button></footer>}</section>
     <aside className="ga-box"><div className="ga-editor-head"><h2>{draft?'Add / Edit Gift':'Gift Editor'}</h2><button onClick={()=>{setDraft(null);setPendingFile(null)}}><X size={17}/></button></div>
@@ -222,7 +251,8 @@ export default function GiftManagement() {
     {pane==='Media / Animation'&&<><div className="ga-preview" style={{height:180,marginBottom:12}}>{preview(draft)}</div><div className="ga-form"><label>Animation Format<select value={draft.format} onChange={e=>updateDraft({format:e.target.value})}>{['PNG','SVGA','MP4','WEBM','GIF'].map(name=><option key={name}>{name}</option>)}</select></label><label>Duration (seconds)<input type="number" min="1" max="60" value={draft.duration} onChange={e=>updateDraft({duration:Number(e.target.value)})}/></label><label className="wide">Animation Display Mode<select value={draft.animationMode||'Overlay'} onChange={e=>updateDraft({animationMode:e.target.value})}><option>Transparent</option><option>Semi-Transparent</option><option>Overlay</option></select></label></div><p className="ga-muted">Transparent, Semi-Transparent and Overlay animation modes are saved with the gift configuration. SVGA playback still requires the mobile app's SVGA player.</p></>}
     {pane==='Advanced'&&<><div className="ga-form"><label>Gift ID<input readOnly value={draft.id}/></label><label>Status<select value={draft.status} onChange={e=>updateDraft({status:e.target.value})}><option>Active</option><option>Inactive</option></select></label><label className="wide">Gift Gallery Visibility<select value={draft.show?'Show in Gift Gallery':'Hidden from Gift Gallery'} onChange={e=>updateDraft({show:e.target.value==='Show in Gift Gallery'})}><option>Show in Gift Gallery</option><option>Hidden from Gift Gallery</option></select></label></div><label className="ga-check"><input type="checkbox" checked={draft.show} onChange={e=>updateDraft({show:e.target.checked})}/> Show in Gift Gallery / allow sending (Store is separate)</label></>}
     <div className="ga-foot-actions"><button className="ga-outline" onClick={()=>{setDraft(null);setPendingFile(null)}}>Cancel</button><button className="ga-btn" disabled={saving} onClick={()=>void saveGift()}><Check size={14}/>{saving?'Saving…':'Save Changes'}</button></div></>:<div className="ga-muted">Select a gift to edit or create a new gift. All saved changes sync with Firebase.</div>}</aside></div>
-    {categoryOpen&&<div className="ga-modal-bg"><div className="ga-modal"><h2>Add Gift Category</h2><input value={newCategory} onChange={e=>setNewCategory(e.target.value)} placeholder="Category name"/><div style={{display:'flex',gap:8}}><button className="ga-outline" onClick={()=>setCategoryOpen(false)}>Cancel</button><button className="ga-btn" onClick={()=>void addCategory()}>Create Category</button></div></div></div>}
+    {categoryOpen&&<div className="ga-modal-bg" onClick={()=>setCategoryOpen(false)}><div className="ga-modal" onClick={e=>e.stopPropagation()}><h2>Add Gift Category</h2><input value={newCategory} onChange={e=>setNewCategory(e.target.value)} placeholder="Category name"/><div style={{display:'flex',gap:8}}><button className="ga-outline" onClick={()=>setCategoryOpen(false)}>Cancel</button><button className="ga-btn" onClick={()=>void addCategory()}>Create Category</button></div></div></div>}
+    {confirmDeleteGift&&<div className="ga-modal-bg" onClick={()=>setConfirmDeleteGift(null)}><div className="ga-modal" onClick={e=>e.stopPropagation()}><h2>Delete Gift?</h2><p className="ga-muted" style={{padding:'6px 0 14px'}}>Delete <b>{confirmDeleteGift.name}</b> ({confirmDeleteGift.id}) from Firestore? This cannot be undone.</p><div style={{display:'flex',gap:8}}><button className="ga-outline" onClick={()=>setConfirmDeleteGift(null)}>Cancel</button><button className="ga-btn" disabled={workingId===confirmDeleteGift.id} onClick={()=>void deleteGift(confirmDeleteGift)}>{workingId===confirmDeleteGift.id?'Deleting…':'Confirm Delete'}</button></div></div></div>}
     {toast&&<div className="ga-toast">{toast}</div>}
   </div>;
 }

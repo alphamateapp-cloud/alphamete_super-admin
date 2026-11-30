@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "User": {
+      "title": "Alpha Mate User",
+      "description": "Registered Alpha Mate mobile application user profile, wallet balance, level, VIP tier, and moderation state.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "uniqueId": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "phoneNumber": { "type": "string" },
+        "level": { "type": "number" },
+        "vipLevel": { "type": "number" },
+        "coins": { "type": "number" },
+        "isVerified": { "type": "boolean" },
+        "isLive": { "type": "boolean" },
+        "isPartyEnabled": { "type": "boolean" },
+        "status": { "type": "string" }
+      }
+    },
+    "AdminAccess": {
+      "title": "Admin Access Record",
+      "description": "Authorized admin or staff role and module permissions.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email" },
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "active": { "type": "boolean" },
+        "permissions": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["email", "role", "active"]
+    },
+    "LiveSession": {
+      "title": "Live or Party Session",
+      "description": "Active or historical solo live stream, party room, PK match, or team match record.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "roomName": { "type": "string" },
+        "type": { "type": "string" },
+        "status": { "type": "string" },
+        "isLive": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "isEnded": { "type": "boolean" },
+        "viewerCount": { "type": "number" }
+      }
+    },
+    "ReelItem": {
+      "title": "Reel or Moment Post",
+      "description": "Short video reel or photo moment uploaded by an Alpha Mate user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "caption": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "status": { "type": "string" },
+        "isReported": { "type": "boolean" }
+      }
+    },
+    "Agency": {
+      "title": "Agency",
+      "description": "Coin seller or host agency managed in Alpha Mate.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "status": { "type": "string" },
+        "coinBalance": { "type": "number" }
+      },
+      "required": ["name", "type"]
+    },
+    "GiftItem": {
+      "title": "Gift or Store Item",
+      "description": "Catalog gift, frame, entry effect, or store item.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "price": { "type": "number" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name"]
+    },
+    "TransactionRecord": {
+      "title": "Transaction or Ledger Entry",
+      "description": "Coin transaction, finance ledger entry, gift transfer, or agency settlement.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "amount": { "type": "number" },
+        "userId": { "type": "string" },
+        "agencyId": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "SupportTicket": {
+      "title": "Support Ticket or Report",
+      "description": "User complaint, support ticket, or moderation report.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "SecurityRecord": {
+      "title": "Security Ban or Audit Log",
+      "description": "Device ban, IP ban, security event, user warning, or admin audit log entry.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "category": { "type": "string" },
+        "target": { "type": "string" },
+        "reason": { "type": "string" },
+        "active": { "type": "boolean" }
+      }
+    },
+    "PlatformConfig": {
+      "title": "Platform Config or VIP Level Setting",
+      "description": "App settings, live controls, VIP tiers, level configs, or catalog metadata.",
+      "type": "object",
+      "properties": {
+        "updatedBy": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Alpha Mate user profiles and wallet state" },
+    "/users/{userId}/deviceSessions/{sessionId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "User device and IP session logs" },
+    "/admin_access/{accessId}": { "schema": { "$ref": "#/entities/AdminAccess" }, "description": "Admin and staff RBAC records" },
+    "/admin_audit_logs/{logId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Admin audit trail" },
+    "/adminActions/{actionId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Legacy admin action audit records" },
+    "/admin_live_actions/{actionId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Live moderation action history" },
+    "/admin_finance/{docId}": { "schema": { "$ref": "#/entities/TransactionRecord" }, "description": "Admin coin bank reserve and finance settings" },
+    "/partyRooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Party rooms" },
+    "/liveStreams/{streamId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Solo live streams" },
+    "/live_sessions/{sessionId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Live sessions" },
+    "/party_rooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Party rooms (snake_case)" },
+    "/pkMatches/{matchId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "PK matches" },
+    "/pk_matches/{matchId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "PK matches (snake_case)" },
+    "/teamMatches/{matchId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Team matches" },
+    "/team_matches/{matchId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Team matches (snake_case)" },
+    "/liveRooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Live rooms" },
+    "/live_rooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Live rooms (snake_case)" },
+    "/audioRooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Audio party rooms" },
+    "/audio_rooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Audio party rooms (snake_case)" },
+    "/rooms/{roomId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Generic rooms" },
+    "/reels/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User reels" },
+    "/moments/{momentId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User moments" },
+    "/shortVideos/{videoId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Short videos" },
+    "/short_videos/{videoId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Short videos (snake_case)" },
+    "/videoPosts/{postId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Video posts" },
+    "/video_posts/{postId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Video posts (snake_case)" },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Posts" },
+    "/videos/{videoId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Videos" },
+    "/userReels/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User reels mirror" },
+    "/user_reels/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User reels (snake_case)" },
+    "/userMoments/{momentId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User moments mirror" },
+    "/user_moments/{momentId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "User moments (snake_case)" },
+    "/reelVideos/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Reel videos" },
+    "/reel_videos/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Reel videos (snake_case)" },
+    "/momentPosts/{postId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Moment posts" },
+    "/moment_posts/{postId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Moment posts (snake_case)" },
+    "/feed/{feedId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Feed items" },
+    "/feeds/{feedId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Feeds items" },
+    "/clips/{clipId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Video clips" },
+    "/agencies/{agencyId}": { "schema": { "$ref": "#/entities/Agency" }, "description": "Agencies" },
+    "/agency_requests/{requestId}": { "schema": { "$ref": "#/entities/Agency" }, "description": "Agency requests" },
+    "/agency_applications/{requestId}": { "schema": { "$ref": "#/entities/Agency" }, "description": "Agency applications" },
+    "/agencyApplications/{requestId}": { "schema": { "$ref": "#/entities/Agency" }, "description": "Agency applications (camelCase)" },
+    "/host_leave_requests/{requestId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Host agency leave requests" },
+    "/hostLeaveRequests/{requestId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Host agency leave requests (camelCase)" },
+    "/gifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Gift catalog" },
+    "/advancedGifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Advanced animated gifts" },
+    "/gift_catalog_meta/{metaId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Gift and store categories metadata" },
+    "/store_items/{itemId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Store items, frames, entry effects, tags, bundles" },
+    "/moderators/{modId}": { "schema": { "$ref": "#/entities/AdminAccess" }, "description": "Platform moderators" },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "User reports" },
+    "/user_reports/{reportId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "User reports (snake_case)" },
+    "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Support tickets" },
+    "/user_warnings/{warningId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Moderation warnings" },
+    "/vip_tiers/{tierId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "VIP tier definitions" },
+    "/level_configs/{levelId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Level 0-100 configurations" },
+    "/vip_frames/{frameId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "VIP badges and avatar frames" },
+    "/coin_transactions/{txId}": { "schema": { "$ref": "#/entities/TransactionRecord" }, "description": "Coin transactions" },
+    "/finance_ledger/{entryId}": { "schema": { "$ref": "#/entities/TransactionRecord" }, "description": "Finance ledger entries" },
+    "/giftTransactions/{txId}": { "schema": { "$ref": "#/entities/TransactionRecord" }, "description": "Gift transfer history" },
+    "/agencyTransactions/{txId}": { "schema": { "$ref": "#/entities/TransactionRecord" }, "description": "Agency financial settlements" },
+    "/device_bans/{banId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Banned and locked device IDs" },
+    "/ip_bans/{banId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Banned IP addresses" },
+    "/security_events/{eventId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Security event stream and mobile device_activity logs" },
+    "/devices/{deviceId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Registered mobile device records" },
+    "/user_devices/{deviceId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "User device mappings" },
+    "/userDevices/{deviceId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "User device mappings (camelCase)" },
+    "/deviceSessions/{sessionId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Top-level device sessions" },
+    "/device_sessions/{sessionId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "Top-level device sessions (snake_case)" },
+    "/login_history/{logId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "User login history" },
+    "/loginHistory/{logId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "User login history (camelCase)" },
+    "/ip_logs/{logId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "IP tracking logs" },
+    "/ipLogs/{logId}": { "schema": { "$ref": "#/entities/SecurityRecord" }, "description": "IP tracking logs (camelCase)" },
+    "/app_controls/{controlId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Global live and party controls" },
+    "/app_settings/{settingId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "App settings and support contacts" },
+    "/test/{docId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Connection health check" }
+  }
+}

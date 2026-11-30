@@ -1,0 +1,620 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Core Authentication & Authorization Helpers ──────────────────────
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isAuthenticated()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedEmail()
+        && (
+          request.auth.token.email.lower() == 'alphamateapp@gmail.com'
+          || request.auth.token.email.lower() == 'faiziromeo102@gmail.com'
+        );
+    }
+
+    function isStaffAdmin() {
+      return isVerifiedEmail()
+        && exists(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower())).data.active != false;
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || isStaffAdmin();
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_@.\\-]+$');
+    }
+
+    function isDocOwner(data) {
+      return isAuthenticated() && (
+        data.get('userId', '') == request.auth.uid
+        || data.get('uid', '') == request.auth.uid
+        || data.get('hostId', '') == request.auth.uid
+        || data.get('ownerId', '') == request.auth.uid
+        || data.get('ownerUid', '') == request.auth.uid
+        || data.get('authorId', '') == request.auth.uid
+        || data.get('creatorId', '') == request.auth.uid
+      );
+    }
+
+    function hasNoAdminEscalation() {
+      return !request.resource.data.keys().hasAny(['isAdmin', 'adminRole', 'isSuperAdmin']);
+    }
+
+    function preservesPrivilegedUserFields() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'role',
+        'isAdmin',
+        'adminRole',
+        'isSuperAdmin',
+        'isBlocked',
+        'isSuspended',
+        'isDeleted',
+        'status'
+      ]);
+    }
+
+    // ── Connection Health Check ──────────────────────────────────────────
+    match /test/{docId} {
+      allow get: if isAuthenticated();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(docId);
+      allow update, delete: if isAdmin();
+    }
+
+    // ── Users & Subcollections ───────────────────────────────────────────
+    match /users/{userId} {
+      allow get: if isAdmin() || isOwner(userId);
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && (isAdmin() || (isOwner(userId) && hasNoAdminEscalation()));
+      allow update: if isAdmin() || (isOwner(userId) && preservesPrivilegedUserFields());
+      allow delete: if isAdmin();
+
+      match /deviceSessions/{sessionId} {
+        allow read: if isAdmin() || isOwner(userId);
+        allow create: if isValidId(sessionId) && (isAdmin() || isOwner(userId));
+        allow update, delete: if isAdmin() || isOwner(userId);
+      }
+
+      match /reels/{reelId} {
+        allow read: if isAuthenticated();
+        allow create: if isValidId(reelId) && (isAdmin() || isOwner(userId));
+        allow update, delete: if isAdmin() || isOwner(userId);
+      }
+
+      match /moments/{momentId} {
+        allow read: if isAuthenticated();
+        allow create: if isValidId(momentId) && (isAdmin() || isOwner(userId));
+        allow update, delete: if isAdmin() || isOwner(userId);
+      }
+
+      match /posts/{postId} {
+        allow read: if isAuthenticated();
+        allow create: if isValidId(postId) && (isAdmin() || isOwner(userId));
+        allow update, delete: if isAdmin() || isOwner(userId);
+      }
+
+      match /videos/{videoId} {
+        allow read: if isAuthenticated();
+        allow create: if isValidId(videoId) && (isAdmin() || isOwner(userId));
+        allow update, delete: if isAdmin() || isOwner(userId);
+      }
+    }
+
+    // ── CollectionGroup Read/Write Support for Reels, Moments & Devices ──
+    match /{path=**}/reels/{reelId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/moments/{momentId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/posts/{postId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/videos/{videoId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/deviceSessions/{sessionId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/device_sessions/{sessionId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ── Admin-Only Collections (Audit, RBAC, Security, Finance) ──────────
+    match /admin_access/{accessId} {
+      allow get: if isAdmin() || (isVerifiedEmail() && accessId == request.auth.token.email.lower());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(accessId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /adminActions/{actionId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(actionId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /admin_live_actions/{actionId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(actionId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /admin_finance/{docId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(docId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /finance_ledger/{entryId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /agencyTransactions/{txId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(txId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /device_bans/{banId} {
+      allow get: if isAuthenticated();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(banId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /ip_bans/{banId} {
+      allow get: if isAuthenticated();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(banId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /security_events/{eventId} {
+      allow read: if isAdmin();
+      allow create: if isValidId(eventId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    // ── Mobile Device Registration, IP Logs & Login Sessions ─────────────
+    match /devices/{deviceId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(deviceId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /user_devices/{deviceId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(deviceId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /userDevices/{deviceId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(deviceId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /deviceSessions/{sessionId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(sessionId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /device_sessions/{sessionId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(sessionId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /login_history/{logId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /loginHistory/{logId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /ip_logs/{logId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /ipLogs/{logId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /moderators/{modId} {
+      allow get: if isAdmin() || isOwner(modId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(modId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /user_warnings/{warningId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(warningId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /coin_transactions/{txId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(txId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /giftTransactions/{txId} {
+      allow get: if isAdmin()
+        || (isAuthenticated() && (
+          resource.data.get('senderId', '') == request.auth.uid
+          || resource.data.get('receiverId', '') == request.auth.uid
+          || resource.data.get('userId', '') == request.auth.uid
+        ));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(txId);
+      allow update, delete: if isAdmin();
+    }
+
+    // ── Public Catalogs & App Configuration (Admin Write, Auth Read) ─────
+    match /gifts/{giftId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(giftId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /advancedGifts/{giftId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(giftId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /gift_catalog_meta/{metaId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(metaId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /store_items/{itemId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(itemId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /vip_tiers/{tierId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(tierId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /level_configs/{levelId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(levelId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /vip_frames/{frameId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(frameId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /app_controls/{controlId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(controlId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /app_settings/{settingId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(settingId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /agencies/{agencyId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(agencyId);
+      allow update, delete: if isAdmin();
+    }
+
+    // ── User-Submitted Requests, Reports & Support Tickets ───────────────
+    match /support_tickets/{ticketId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(ticketId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /user_reports/{reportId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /agency_requests/{requestId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /agency_applications/{requestId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /agencyApplications/{requestId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /host_leave_requests/{requestId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /hostLeaveRequests/{requestId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    // ── Live Streams, Party Rooms, PK & Team Matches ─────────────────────
+    match /partyRooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /liveStreams/{streamId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(streamId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /live_sessions/{sessionId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(sessionId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /party_rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /pkMatches/{matchId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(matchId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /pk_matches/{matchId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(matchId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /teamMatches/{matchId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(matchId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /team_matches/{matchId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(matchId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /liveRooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /live_rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /audioRooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /audio_rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(roomId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    // ── Reels, Moments & Short Video Feeds ───────────────────────────────
+    match /reels/{reelId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(reelId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /moments/{momentId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(momentId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /shortVideos/{videoId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(videoId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /short_videos/{videoId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(videoId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /videoPosts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(postId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /video_posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(postId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(postId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /videos/{videoId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(videoId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /userReels/{reelId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(reelId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /user_reels/{reelId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(reelId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /userMoments/{momentId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(momentId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /user_moments/{momentId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(momentId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /reelVideos/{reelId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(reelId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /reel_videos/{reelId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(reelId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /momentPosts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(postId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /moment_posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(postId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /feed/{feedId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(feedId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /feeds/{feedId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(feedId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
+    match /clips/{clipId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(clipId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+  }
+}

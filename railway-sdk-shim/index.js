@@ -8,7 +8,27 @@ function firebaseAdminApp() {
   if (!serviceAccount.project_id || !serviceAccount.client_email || !serviceAccount.private_key) {
     throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is incomplete.');
   }
-  return getApps().length ? getApp() : initializeApp({ credential: cert(serviceAccount) });
+  return getApps().length
+    ? getApp()
+    : initializeApp({
+        credential: cert(serviceAccount),
+        ...(serviceAccount.storage_bucket ? { storageBucket: serviceAccount.storage_bucket } : {}),
+      });
+}
+
+function getCorsHeaders(req) {
+  const origin = req.headers.origin || '';
+  if (!origin) return {};
+  const allowed =
+    /^https:\/\/(admin2\.alphamate\.app|alphametesuper-admin-production\.up\.railway\.app|[^/]+\.run\.app)$/i.test(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (!allowed) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
+    'Vary': 'Origin',
+  };
 }
 
 export function json(data, status = 200) {
@@ -28,17 +48,41 @@ export function requireAuth() {
     const header = ctx.req.headers.authorization || '';
     const match = /^Bearer\s+(.+)$/i.exec(header);
     if (!match) return json({ ok: false, error: 'unauthorized', message: 'A Firebase sign-in token is required.' }, 401);
+
+    let adminApp;
     try {
-      const decoded = await getAuth(firebaseAdminApp()).verifyIdToken(match[1], true);
+      adminApp = firebaseAdminApp();
+    } catch (configError) {
+      console.error('Firebase Admin config error:', configError instanceof Error ? configError.message : configError);
+      return json(
+        {
+          ok: false,
+          error: 'firebase_admin_not_configured',
+          message: configError instanceof Error ? configError.message : 'Firebase Admin is not configured.',
+        },
+        503,
+      );
+    }
+
+    try {
+      const decoded = await getAuth(adminApp).verifyIdToken(match[1]);
       ctx.user = {
-        uid: decoded.uid, email: decoded.email || '',
+        uid: decoded.uid,
+        email: decoded.email || '',
         email_verified: decoded.email_verified === true,
-        name: decoded.name || '', picture: decoded.picture || ''
+        name: decoded.name || '',
+        picture: decoded.picture || ''
       };
-      if (!ctx.user.email_verified) return json({ ok: false, error: 'email_not_verified' }, 403);
+      if (!ctx.user.email_verified) {
+        return json(
+          { ok: false, error: 'email_not_verified', message: 'Please verify your email address before signing in.' },
+          403,
+        );
+      }
       return next();
-    } catch {
-      return json({ ok: false, error: 'invalid_auth_token', message: 'Firebase token verification failed.' }, 401);
+    } catch (verifyError) {
+      console.error('Firebase token verification error:', verifyError instanceof Error ? verifyError.message : verifyError);
+      return json({ ok: false, error: 'invalid_auth_token', message: 'Firebase token verification failed. Please sign in again.' }, 401);
     }
   };
 }
@@ -75,10 +119,17 @@ export function router(routes) {
   });
 
   return async function adminApiHandler(req, res) {
+    const cors = getCorsHeaders(req);
+    const method = (req.method || 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.writeHead(204, { ...cors, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
     const url = new URL(req.url || '/', 'http://localhost');
     let pathname = url.pathname;
     if (pathname === '/api/admin/status') pathname = '/api/admin/firebase-status';
-    const method = (req.method || 'GET').toUpperCase();
     let selected = null;
     let params = {};
     for (const candidate of compiled) {
@@ -90,7 +141,7 @@ export function router(routes) {
       break;
     }
     if (!selected) {
-      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(404, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ success: false, error: 'API endpoint not found.' }));
       return;
     }
@@ -103,7 +154,7 @@ export function router(routes) {
       if (raw) {
         try { body = JSON.parse(raw); }
         catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.writeHead(400, { ...cors, 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'invalid_json_body' }));
           return;
         }
@@ -121,11 +172,11 @@ export function router(routes) {
       const result = await dispatch();
       const payload = result?.__adminJson ? result.data : (result === undefined ? { ok: true } : result);
       const status = result?.__adminJson ? result.status : 200;
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(status, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(payload));
     } catch (error) {
       console.error('Admin API handler error:', error);
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(500, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ok: false, error: 'admin_api_internal_error' }));
     }
   };
