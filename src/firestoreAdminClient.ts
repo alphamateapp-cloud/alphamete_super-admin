@@ -1363,41 +1363,326 @@ export async function dispatchFirestoreAdminRequest<T = any>(
   }
 
   // 8. Gifts & Advanced Gifts
+  const normalizeGiftAnimationMode = (raw: unknown): string => {
+    const val = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (val === 'transparent') return 'Transparent';
+    if (val === 'semi_transparent') return 'Semi-Transparent';
+    return 'Overlay';
+  };
+
+  const toAppAnimationMode = (raw: unknown): string => {
+    const val = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (val === 'transparent') return 'transparent';
+    if (val === 'semi_transparent') return 'semi_transparent';
+    return 'overlay';
+  };
+
+  const normalizeGiftRecord = (
+    d: Record<string, unknown>,
+    sourceCollection: 'gifts' | 'advancedGifts' = 'gifts',
+  ) => {
+    const id = String(d.id || '');
+    const coins = Math.max(0, Math.floor(Number(d.coins ?? d.coinCost ?? d.costInCoins ?? d.price ?? 0) || 0));
+    const reward = Math.max(0, Math.floor(Number(d.reward ?? d.rewardPoints ?? 0) || 0));
+    const level = Math.max(0, Math.floor(Number(d.level ?? d.minLevel ?? 0) || 0));
+    const order = Math.max(1, Math.floor(Number(d.order ?? d.sortOrder ?? d.priority ?? 1) || 1));
+    const rawStatus = String(d.status ?? d.publishStatus ?? '').trim().toLowerCase();
+    const isActive =
+      rawStatus === 'inactive' || rawStatus === 'disabled' || rawStatus === 'draft'
+        ? false
+        : d.active === false || d.isActive === false
+          ? false
+          : true;
+    const iconUrl = String(d.iconUrl || d.imageUrl || d.thumbnailUrl || d.previewImageUrl || '').trim();
+    const animationUrl = String(
+      d.animationUrl ||
+        d.optimizedFileUrl ||
+        d.svgaUrl ||
+        d.videoUrl ||
+        d.originalFileUrl ||
+        (sourceCollection === 'advancedGifts' ? d.assetUrl : '') ||
+        '',
+    ).trim();
+    const assetUrl = String(d.assetUrl || animationUrl || iconUrl || '').trim();
+    const rawFmt = String(d.format || d.animationFormat || '').trim().toUpperCase();
+    const inferredFmt = animationUrl.toLowerCase().includes('.webm')
+      ? 'WEBM'
+      : animationUrl.toLowerCase().includes('.mp4')
+        ? 'MP4'
+        : animationUrl.toLowerCase().includes('.svga')
+          ? 'SVGA'
+          : animationUrl.toLowerCase().includes('.gif')
+            ? 'GIF'
+            : iconUrl
+              ? 'PNG'
+              : 'SVGA';
+    const format = ['PNG', 'GIF', 'SVGA', 'MP4', 'WEBM'].includes(rawFmt) ? rawFmt : inferredFmt;
+    const rawDur = Number(d.duration);
+    const duration =
+      Number.isFinite(rawDur) && rawDur >= 1 && rawDur <= 120
+        ? Math.round(rawDur)
+        : Math.max(1, Math.min(60, Math.round(Number(d.durationMs || 3000) / 1000) || 3));
+    const special = String(
+      d.special || (d.isEvent ? 'Event' : d.isSpecial || d.isTestGift ? 'Special' : 'Normal'),
+    );
+
+    return {
+      id,
+      sourceCollection,
+      name: String(d.name || d.title || 'Unnamed Gift'),
+      category: String(d.category || 'Popular'),
+      coins,
+      reward,
+      level,
+      special,
+      status: isActive ? 'Active' : 'Inactive',
+      order,
+      show: d.show !== false && d.visible !== false,
+      format,
+      duration,
+      description: String(d.description || ''),
+      icon: String(d.icon || d.emoji || '🎁'),
+      iconUrl,
+      thumbnailUrl: iconUrl,
+      imageUrl: iconUrl,
+      iconPath: String(d.iconPath || ''),
+      animationUrl,
+      assetUrl,
+      animationPath: String(d.animationPath || ''),
+      assetPath: String(d.assetPath || d.animationPath || d.iconPath || ''),
+      assetName: String(d.assetName || ''),
+      animationMode: normalizeGiftAnimationMode(d.animationMode || d.displayMode),
+      animationType: String(d.animationType || d.animation || 'sparkle'),
+      loop: d.loop === true,
+    };
+  };
+
+  const buildGiftWritePayload = (
+    input: Record<string, unknown>,
+    existing: Record<string, unknown> | null,
+    isCreate: boolean,
+    colName: 'gifts' | 'advancedGifts',
+    giftId: string,
+  ): Record<string, unknown> => {
+    const base = existing || {};
+    const name = String(input.name ?? base.name ?? base.title ?? '').trim();
+    const category = String(input.category ?? base.category ?? 'Popular').trim() || 'Popular';
+    const coins = Math.max(
+      0,
+      Math.floor(Number(input.coins ?? input.coinCost ?? input.costInCoins ?? input.price ?? base.coins ?? base.coinCost ?? 0) || 0),
+    );
+    const reward = Math.max(0, Math.floor(Number(input.reward ?? input.rewardPoints ?? base.reward ?? base.rewardPoints ?? 0) || 0));
+    const level = Math.max(0, Math.floor(Number(input.level ?? input.minLevel ?? base.level ?? base.minLevel ?? 0) || 0));
+    const order = Math.max(1, Math.floor(Number(input.order ?? input.sortOrder ?? input.priority ?? base.order ?? base.sortOrder ?? base.priority ?? 1) || 1));
+    const special = String(input.special ?? base.special ?? (base.isEvent ? 'Event' : base.isSpecial ? 'Special' : 'Normal'));
+
+    const rawStatus = input.status !== undefined ? String(input.status) : String(base.status || (base.isActive === false || base.active === false ? 'Inactive' : 'Active'));
+    const isActive = !['inactive', 'disabled', 'draft'].includes(rawStatus.trim().toLowerCase());
+    const show = input.show !== undefined
+      ? input.show !== false
+      : input.visible !== undefined
+        ? input.visible !== false
+        : base.show !== false && base.visible !== false;
+
+    const cleanUrl = (v: unknown) => {
+      const s = String(v ?? '').trim();
+      return s.startsWith('blob:') ? '' : s;
+    };
+
+    const existingIconUrl = cleanUrl(base.iconUrl || base.imageUrl || base.thumbnailUrl || base.previewImageUrl);
+    const incomingIconUrl = input.iconUrl !== undefined
+      ? cleanUrl(input.iconUrl)
+      : input.imageUrl !== undefined
+        ? cleanUrl(input.imageUrl)
+        : input.thumbnailUrl !== undefined
+          ? cleanUrl(input.thumbnailUrl)
+          : undefined;
+    const iconUrl = incomingIconUrl !== undefined ? incomingIconUrl : existingIconUrl;
+
+    const existingAnimUrl = cleanUrl(base.animationUrl || base.optimizedFileUrl || base.svgaUrl || base.videoUrl || base.originalFileUrl);
+    const incomingAnimUrl = input.animationUrl !== undefined
+      ? cleanUrl(input.animationUrl)
+      : input.svgaUrl !== undefined
+        ? cleanUrl(input.svgaUrl)
+        : undefined;
+    const animationUrl = incomingAnimUrl !== undefined ? incomingAnimUrl : existingAnimUrl;
+
+    const rawAssetUrl = input.assetUrl !== undefined ? cleanUrl(input.assetUrl) : '';
+    const assetUrl = animationUrl || rawAssetUrl || iconUrl || cleanUrl(base.assetUrl);
+
+    const formatLower = String(input.format ?? base.format ?? base.animationFormat ?? (animationUrl ? 'webm' : 'png'))
+      .trim()
+      .toLowerCase();
+    const duration = Math.max(
+      1,
+      Math.min(60, Math.round(Number(input.duration ?? base.duration ?? Math.round(Number(base.durationMs || 3000) / 1000)) || 3)),
+    );
+    const durationMs = Math.max(1500, duration * 1000);
+    const animMode = toAppAnimationMode(input.animationMode ?? input.displayMode ?? base.animationMode ?? base.displayMode ?? 'overlay');
+    const animationType = String(input.animationType ?? input.animation ?? base.animationType ?? base.animation ?? 'sparkle');
+    const iconEmoji = String(input.icon ?? input.emoji ?? base.icon ?? base.emoji ?? '🎁') || '🎁';
+    const isAnimated = Boolean(animationUrl) || ['mp4', 'webm', 'svga', 'gif'].includes(formatLower);
+
+    const payload: Record<string, unknown> = {
+      giftId,
+      name,
+      title: name,
+      category,
+      coins,
+      coinCost: coins,
+      costInCoins: coins,
+      price: coins,
+      reward,
+      rewardPoints: reward,
+      level,
+      minLevel: level,
+      special,
+      isSpecial: special === 'Special',
+      isEvent: special === 'Event',
+      status: colName === 'advancedGifts' ? (isActive ? 'published' : 'disabled') : (isActive ? 'Active' : 'Inactive'),
+      isActive,
+      active: isActive,
+      show,
+      visible: show,
+      order,
+      sortOrder: order,
+      priority: order,
+      format: formatLower,
+      animationFormat: formatLower,
+      giftKind: isAnimated ? 'animated' : 'static',
+      animationType,
+      animation: animationType,
+      duration,
+      durationMs,
+      description: String(input.description ?? base.description ?? ''),
+      icon: iconEmoji,
+      emoji: iconEmoji,
+      iconUrl,
+      thumbnailUrl: iconUrl,
+      imageUrl: iconUrl,
+      iconPath: String(input.iconPath ?? base.iconPath ?? ''),
+      animationUrl,
+      assetUrl,
+      originalFileUrl: animationUrl || String(base.originalFileUrl || ''),
+      optimizedFileUrl: animationUrl || String(base.optimizedFileUrl || ''),
+      svgaUrl: formatLower === 'svga' || animationUrl.toLowerCase().includes('.svga') ? animationUrl : String(base.svgaUrl || ''),
+      animationPath: String(input.animationPath ?? base.animationPath ?? ''),
+      assetPath: String(input.assetPath ?? input.animationPath ?? input.iconPath ?? base.assetPath ?? ''),
+      assetName: String(input.assetName ?? base.assetName ?? ''),
+      animationMode: animMode,
+      displayMode: animMode,
+      loop: input.loop !== undefined ? input.loop === true : base.loop === true,
+      opacity: Number(base.opacity ?? 100),
+      position: String(base.position ?? 'fullscreen'),
+      scale: Number(base.scale ?? 1),
+      playbackSpeed: Number(base.playbackSpeed ?? 1),
+      enableSound: base.enableSound !== false,
+      enableParticles: base.enableParticles !== false,
+      edgeFeather: base.edgeFeather !== false,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorEmail(),
+    };
+
+    if (isCreate) {
+      payload.createdAt = serverTimestamp();
+      payload.createdBy = actorEmail();
+    }
+
+    return payload;
+  };
+
+  const runGiftWriteWithAuthRetry = async <R>(op: () => Promise<R>, pathLabel: string): Promise<R> => {
+    try {
+      return await op();
+    } catch (err) {
+      if (isPermissionError(err) && auth.currentUser) {
+        try {
+          await auth.currentUser.getIdToken(true);
+          return await op();
+        } catch (retryErr) {
+          throw makeError(formatFirestoreError(retryErr, pathLabel), 403);
+        }
+      }
+      throw err;
+    }
+  };
+
+  const compressBase64ImageToDataUrl = (base64: string, contentType: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      if (typeof window === 'undefined' || typeof document === 'undefined') {
+        reject(new Error('Image compression unavailable in this environment.'));
+        return;
+      }
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const maxDim = 192;
+          const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || maxDim) * ratio));
+          const h = Math.max(1, Math.round((img.height || maxDim) * ratio));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context unavailable.'));
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          let out = canvas.toDataURL('image/webp', 0.85);
+          if (!out.startsWith('data:image/webp') || out.length > 140_000) {
+            out = canvas.toDataURL('image/png');
+          }
+          if (out.length > 180_000) {
+            const smallCanvas = document.createElement('canvas');
+            smallCanvas.width = Math.max(1, Math.round(w * 0.7));
+            smallCanvas.height = Math.max(1, Math.round(h * 0.7));
+            const sctx = smallCanvas.getContext('2d');
+            if (sctx) {
+              sctx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
+              out = smallCanvas.toDataURL('image/webp', 0.78);
+            }
+          }
+          resolve(out);
+        } catch (e) {
+          reject(e);
+        }
+      };
+      img.onerror = () => reject(new Error('Could not decode image for icon optimization.'));
+      img.src = `data:${contentType};base64,${base64}`;
+    });
+
   if (method === 'GET' && pathname === '/api/admin/gifts') {
-    const [giftRows, metaSnap] = await Promise.all([
+    const [giftRows, advRows, metaSnap, storeMetaSnap] = await Promise.all([
       safeGetDocs('gifts', 500),
+      safeGetDocs('advancedGifts', 300),
       getDoc(doc(db, 'gift_catalog_meta', 'categories')).catch(() => null),
+      getDoc(doc(db, 'gift_catalog_meta', 'store_categories')).catch(() => null),
     ]);
-    const gifts = giftRows
-      .map(d => ({ sourceCollection: 'gifts', ...d }))
-      .sort((a: any, b: any) => Number(a.order || a.priority || 0) - Number(b.order || b.priority || 0));
-    const categories = Array.isArray(metaSnap?.data()?.categories) ? metaSnap!.data()!.categories : [];
+    const seen = new Set<string>();
+    const gifts: ReturnType<typeof normalizeGiftRecord>[] = [];
+    for (const row of giftRows) {
+      seen.add(row.id);
+      gifts.push(normalizeGiftRecord(row, 'gifts'));
+    }
+    for (const row of advRows) {
+      if (!seen.has(row.id)) {
+        gifts.push(normalizeGiftRecord(row, 'advancedGifts'));
+      }
+    }
+    gifts.sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    const catA = Array.isArray(metaSnap?.data()?.categories) ? (metaSnap!.data()!.categories as unknown[]).map(String) : [];
+    const catB = Array.isArray(storeMetaSnap?.data()?.Gifts) ? (storeMetaSnap!.data()!.Gifts as unknown[]).map(String) : [];
+    const categories = Array.from(new Set([...catA, ...catB].filter(Boolean)));
     return ok({ ok: true, gifts, categories, count: gifts.length });
   }
 
   if (method === 'GET' && pathname === '/api/admin/advanced-gifts') {
     const rows = await safeGetDocs('advancedGifts', 500);
     const gifts = rows
-      .map(x => {
-        const status = String(x.status || x.publishStatus || 'draft').toLowerCase();
-        const media = String(x.optimizedFileUrl || x.animationUrl || x.assetUrl || x.downloadUrl || x.originalFileUrl || '');
-        const active = ['published', 'active', 'enabled', 'show', 'visible', 'approved'].includes(status) && !!media;
-        return {
-          ...x,
-          sourceCollection: 'advancedGifts',
-          coins: Number(x.coins || x.costInCoins || 0),
-          order: Number(x.priority || x.order || 50),
-          status: active ? 'Active' : 'Inactive',
-          show: active,
-          assetUrl: media,
-          animationUrl: media,
-          iconUrl: String(x.thumbnailUrl || x.previewImageUrl || x.iconUrl || ''),
-          format: String(x.format || 'WEBM').toUpperCase(),
-          duration: Math.max(1, Math.round(Number(x.durationMs || x.duration || 3000) / 1000)),
-          special: x.isTestGift ? 'Special' : 'Normal',
-        };
-      })
-      .sort((a: any, b: any) => a.order - b.order);
+      .map(x => normalizeGiftRecord(x, 'advancedGifts'))
+      .sort((a, b) => a.order - b.order);
     return ok({ ok: true, gifts, count: gifts.length });
   }
 
@@ -1407,74 +1692,126 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const filename = String(data.filename || 'media.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
     const contentType = String(data.contentType || 'application/octet-stream');
     const giftId = String(data.giftId || 'new-gift').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!base64) throw makeError('Media file data is required.', 400);
     const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
     const path = `gift-gallery/${giftId}/${kind}-${Date.now()}-${filename}`;
-    const ref = storageRef(storage, path);
-    await uploadBytes(ref, bytes, { contentType });
-    const urlStr = await getDownloadURL(ref);
-    return ok({ ok: true, media: { path, url: urlStr, contentType, kind } });
+
+    try {
+      const ref = storageRef(storage, path);
+      await uploadBytes(ref, bytes, { contentType });
+      const urlStr = await getDownloadURL(ref);
+      return ok({ ok: true, media: { path, url: urlStr, contentType, kind, storage: 'firebase' } });
+    } catch (storageErr) {
+      const code = String((storageErr as { code?: unknown })?.code || '').toLowerCase();
+      const msg = String(storageErr instanceof Error ? storageErr.message : storageErr || '').toLowerCase();
+      const isStorageBlocked =
+        code.includes('unauthorized') ||
+        code.includes('unauthenticated') ||
+        code.includes('permission') ||
+        code.includes('retry-limit') ||
+        code.includes('unknown') ||
+        msg.includes('permission') ||
+        msg.includes('unauthorized') ||
+        msg.includes('cors');
+
+      if (!isStorageBlocked) {
+        throw makeError(storageErr instanceof Error ? storageErr.message : 'Gift media upload failed.', 500);
+      }
+
+      if (kind === 'icon' || contentType.startsWith('image/')) {
+        try {
+          const dataUrl = await compressBase64ImageToDataUrl(base64, contentType);
+          return ok({
+            ok: true,
+            media: {
+              path: `inline/${giftId}/${filename}`,
+              url: dataUrl,
+              contentType: dataUrl.startsWith('data:image/webp') ? 'image/webp' : 'image/png',
+              kind: 'icon',
+              storage: 'inline-fallback',
+            },
+          });
+        } catch {
+          throw makeError(
+            'Firebase Storage write permission is blocked for gift icons. Please paste a direct https:// Icon URL in the Media tab or allow admin writes in Firebase Storage rules.',
+            403,
+          );
+        }
+      }
+
+      throw makeError(
+        'Firebase Storage write permission is currently blocked for video/SVGA uploads. Paste a direct hosted Animation URL (https://...) in the Media / Animation tab, or enable admin writes for gift-gallery/** in Firebase Storage Rules.',
+        403,
+      );
+    }
   }
 
   if (method === 'POST' && pathname === '/api/admin/gifts') {
-    const ref = doc(collection(db, 'gifts'));
-    const coins = Number(data.coins || 0);
-    const record = {
-      name: String(data.name || '').trim(),
-      category: String(data.category || 'Others'),
-      coins,
-      costInCoins: coins,
-      reward: Number(data.reward || 0),
-      level: Number(data.level || 0),
-      special: String(data.special || 'Normal'),
-      status: String(data.status || 'Active'),
-      isActive: String(data.status || 'Active') === 'Active',
-      show: data.show !== false,
-      order: Number(data.order || 1),
-      priority: Number(data.order || 1),
-      format: String(data.format || 'MP4').toLowerCase(),
-      animationFormat: String(data.format || 'MP4').toLowerCase(),
-      duration: Number(data.duration || 3),
-      durationMs: Math.max(1500, Number(data.duration || 3) * 1000),
-      description: String(data.description || ''),
-      iconUrl: String(data.iconUrl || ''),
-      iconPath: String(data.iconPath || ''),
-      thumbnailUrl: String(data.iconUrl || ''),
-      imageUrl: String(data.iconUrl || ''),
-      animationUrl: String(data.animationUrl || ''),
-      assetUrl: String(data.animationUrl || ''),
-      animationPath: String(data.animationPath || ''),
-      assetName: String(data.assetName || ''),
-      animationMode: String(data.animationMode || 'transparent'),
-      displayMode: String(data.animationMode || 'transparent'),
-      loop: data.loop === true,
+    const name = String(data.name || '').trim();
+    const coins = Number(data.coins);
+    if (!name || !Number.isFinite(coins) || coins < 0) {
+      throw makeError('Gift name and a valid non-negative coin value are required.', 400);
+    }
+    const requestedId = String(data.id || '').trim();
+    const validCustomId = /^[a-zA-Z0-9_.\-]{2,120}$/.test(requestedId) ? requestedId : '';
+    let ref = validCustomId ? doc(db, 'gifts', validCustomId) : doc(collection(db, 'gifts'));
+    if (validCustomId) {
+      const existingSnap = await getDoc(ref).catch(() => null);
+      if (existingSnap?.exists()) {
+        ref = doc(collection(db, 'gifts'));
+      }
+    }
+    const record = buildGiftWritePayload(data, null, true, 'gifts', ref.id);
+    await runGiftWriteWithAuthRetry(() => setDoc(ref, record), `gifts/${ref.id}`);
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Create Gift',
+      category: 'Gift Management',
+      target: name,
+      targetId: ref.id,
+      description: `Created gift "${name}" (${coins} coins) in Firestore gifts.`,
       createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
       createdBy: actorEmail(),
-    };
-    await setDoc(ref, record);
-    return ok({ ok: true, gift: { id: ref.id, ...record } });
+    }).catch(() => {});
+    return ok({ ok: true, gift: normalizeGiftRecord({ id: ref.id, ...record }, 'gifts') });
   }
 
   const giftMutMatch = /^\/api\/admin\/(gifts|advanced-gifts)\/([^/]+)$/.exec(pathname);
   if (giftMutMatch) {
-    const colName = giftMutMatch[1] === 'advanced-gifts' ? 'advancedGifts' : 'gifts';
+    const colName: 'gifts' | 'advancedGifts' = giftMutMatch[1] === 'advanced-gifts' ? 'advancedGifts' : 'gifts';
     const id = decodeURIComponent(giftMutMatch[2]);
     const ref = doc(db, colName, id);
     if (method === 'DELETE') {
-      await deleteDoc(ref);
+      await runGiftWriteWithAuthRetry(() => deleteDoc(ref), `${colName}/${id}`);
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: 'Delete Gift',
+        category: 'Gift Management',
+        target: id,
+        targetId: id,
+        description: `Deleted gift ${id} from Firestore ${colName}.`,
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
       return ok({ ok: true, deleted: true });
     }
     if (method === 'PUT') {
-      const patch: Record<string, unknown> = { ...data, updatedAt: serverTimestamp(), updatedBy: actorEmail() };
-      if (colName === 'advancedGifts' && data.status !== undefined) {
-        patch.status = String(data.status) === 'Active' ? 'published' : 'disabled';
-      } else if (data.status !== undefined) {
-        patch.isActive = String(data.status) === 'Active';
-      }
-      if (data.coins !== undefined) patch.costInCoins = Number(data.coins);
-      await setDoc(ref, patch, { merge: true });
-      const saved = await getDoc(ref);
-      return ok({ ok: true, gift: { id, ...(saved.data() || {}) } });
+      const existingSnap = await getDoc(ref).catch(() => null);
+      const existingData = existingSnap?.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
+      const patch = buildGiftWritePayload(data, existingData, !existingData, colName, id);
+      await runGiftWriteWithAuthRetry(() => setDoc(ref, patch, { merge: true }), `${colName}/${id}`);
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: 'Update Gift',
+        category: 'Gift Management',
+        target: String(patch.name || id),
+        targetId: id,
+        description: `Updated gift "${String(patch.name || id)}" (${String(patch.coins ?? 0)} coins) in Firestore ${colName}.`,
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
+      const saved = await getDoc(ref).catch(() => null);
+      return ok({
+        ok: true,
+        gift: normalizeGiftRecord({ id, ...(saved?.data() || patch) }, colName),
+      });
     }
   }
 
@@ -1489,7 +1826,10 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const merged = Array.isArray(data.categories)
       ? categories
       : Array.from(new Set([...(Array.isArray(prev?.data()?.categories) ? prev!.data()!.categories : []), ...categories]));
-    await setDoc(metaRef, { categories: merged, updatedAt: serverTimestamp(), updatedBy: actorEmail() }, { merge: true });
+    await runGiftWriteWithAuthRetry(
+      () => setDoc(metaRef, { categories: merged, updatedAt: serverTimestamp(), updatedBy: actorEmail() }, { merge: true }),
+      'gift_catalog_meta/categories',
+    );
     return ok({ ok: true, categories: merged });
   }
 

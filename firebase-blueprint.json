@@ -179,6 +179,8 @@
     "/gifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Gift catalog" },
     "/advancedGifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Advanced animated gifts" },
     "/gift_catalog_meta/{metaId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Gift and store categories metadata" },
+    "/gift_categories/{catId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Gift categories list" },
+    "/giftCatalog/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Mobile app gift catalog alias" },
     "/store_items/{itemId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Store items, frames, entry effects, tags, bundles" },
     "/moderators/{modId}": { "schema": { "$ref": "#/entities/AdminAccess" }, "description": "Platform moderators" },
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "User reports" },

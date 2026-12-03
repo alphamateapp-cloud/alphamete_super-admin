@@ -6,7 +6,7 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   Gift, Plus, Search, Edit3, Copy, Trash2, Check, X, CheckCircle2, RefreshCw, AlertTriangle,
 } from 'lucide-react';
-import { auth, db, storage, formatFirestoreError } from './adminFirebase';
+import { auth, db, storage, formatFirestoreError, isPermissionError } from './adminFirebase';
 import { logAudit } from './auditTrail';
 
 const kinds = ['Gifts', 'Frames', 'Entry Effects', 'Tags', 'Event Store', 'Packages & Bundles'] as const;
@@ -228,61 +228,133 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
 
   const collectionForKind = (k: StoreKind) => (k === 'Gifts' ? 'gifts' : 'store_items');
 
+  const runWithTokenRetry = async <R,>(op: () => Promise<R>): Promise<R> => {
+    try {
+      return await op();
+    } catch (err) {
+      if (isPermissionError(err) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true);
+        return await op();
+      }
+      throw err;
+    }
+  };
+
+  const compressImageFileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read image file.'));
+      reader.onload = () => {
+        const img = new window.Image();
+        img.onerror = () => reject(new Error('Invalid image file.'));
+        img.onload = () => {
+          const maxDim = 192;
+          const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round((img.width || maxDim) * ratio));
+          canvas.height = Math.max(1, Math.round((img.height || maxDim) * ratio));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { reject(new Error('Canvas unavailable.')); return; }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let out = canvas.toDataURL('image/webp', 0.85);
+          if (!out.startsWith('data:image/webp') || out.length > 140_000) {
+            out = canvas.toDataURL('image/png');
+          }
+          resolve(out);
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+
   const persistItem = async (item: StoreItem, actionLabel: string) => {
     setSaving(true);
     const colName = collectionForKind(item.kind);
     try {
+      const existingList = itemsByKind[item.kind] || [];
+      const isNew = !existingList.some(x => x.id === item.id);
+      const cleanCoins = Math.max(0, Math.floor(Number(item.coins) || 0));
+      const cleanOrder = Math.max(1, Math.floor(Number(item.order) || 1));
+      const cleanLevel = Math.max(0, Math.floor(Number(item.level) || 0));
+      const cleanReward = Math.max(0, Math.floor(Number(item.reward) || 0));
+      const cleanDuration = Math.max(1, Math.min(60, Math.round(Number(item.duration) || 3)));
+      const formatLower = String(item.animation || (item.animationUrl ? 'webm' : 'png')).toLowerCase();
+      const isAnimated = Boolean(item.animationUrl) || ['mp4', 'webm', 'svga', 'gif'].includes(formatLower);
+
       const payload = item.kind === 'Gifts'
         ? {
+          giftId: item.id,
           name: item.name.trim(),
-          category: item.category,
-          coinCost: item.coins,
-          coins: item.coins,
-          price: item.coins,
-          minLevel: item.level,
-          level: item.level,
-          emoji: item.media,
+          title: item.name.trim(),
+          category: item.category || 'Popular',
+          coinCost: cleanCoins,
+          costInCoins: cleanCoins,
+          coins: cleanCoins,
+          price: cleanCoins,
+          minLevel: cleanLevel,
+          level: cleanLevel,
+          emoji: item.media || '🎁',
+          icon: item.media || '🎁',
           imageUrl: item.imageUrl,
           iconUrl: item.imageUrl,
+          thumbnailUrl: item.imageUrl,
           animationUrl: item.animationUrl,
-          animationType: item.animation,
-          animation: item.animation,
+          assetUrl: item.animationUrl || item.imageUrl,
+          originalFileUrl: item.animationUrl,
+          optimizedFileUrl: item.animationUrl,
+          svgaUrl: formatLower === 'svga' || item.animationUrl.toLowerCase().includes('.svga') ? item.animationUrl : '',
+          format: formatLower === 'static' ? 'png' : formatLower,
+          animationFormat: formatLower === 'static' ? 'png' : formatLower,
+          giftKind: isAnimated ? 'animated' : 'static',
+          animationType: item.animation || 'sparkle',
+          animation: item.animation || 'sparkle',
+          animationMode: 'overlay',
+          displayMode: 'overlay',
           active: item.status === 'Active',
           isActive: item.status === 'Active',
           status: item.status,
-          rewardPoints: item.reward,
+          reward: cleanReward,
+          rewardPoints: cleanReward,
           description: item.description,
           special: item.special,
-          sortOrder: item.order,
-          duration: item.duration,
+          isSpecial: item.special === 'Special',
+          isEvent: item.special === 'Event',
+          order: cleanOrder,
+          sortOrder: cleanOrder,
+          priority: cleanOrder,
+          duration: cleanDuration,
+          durationMs: Math.max(1500, cleanDuration * 1000),
+          show: item.show,
           visible: item.show,
           updatedBy: auth.currentUser?.email || 'Admin',
           updatedAt: serverTimestamp(),
+          ...(isNew ? { createdBy: auth.currentUser?.email || 'Admin', createdAt: serverTimestamp() } : {}),
         }
         : {
           kind: item.kind,
           name: item.name.trim(),
           category: item.category,
-          coins: item.coins,
-          price: item.coins,
-          level: item.level,
+          coins: cleanCoins,
+          price: cleanCoins,
+          level: cleanLevel,
           media: item.media,
           imageUrl: item.imageUrl,
           animationUrl: item.animationUrl,
           animation: item.animation,
           active: item.status === 'Active',
           status: item.status,
-          reward: item.reward,
+          reward: cleanReward,
           description: item.description,
           special: item.special,
-          order: item.order,
-          duration: item.duration,
+          order: cleanOrder,
+          duration: cleanDuration,
           show: item.show,
           updatedBy: auth.currentUser?.email || 'Admin',
           updatedAt: serverTimestamp(),
+          ...(isNew ? { createdBy: auth.currentUser?.email || 'Admin', createdAt: serverTimestamp() } : {}),
         };
 
-      await setDoc(doc(db, colName, item.id), payload, { merge: true });
+      await runWithTokenRetry(() => setDoc(doc(db, colName, item.id), payload, { merge: true }));
       logAudit({
         action: actionLabel,
         category: 'Store & Gifts',
@@ -298,7 +370,7 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
           [item.kind]: exists ? list.map(x => (x.id === item.id ? item : x)) : [item, ...list],
         };
       });
-      notify(`${item.name} saved to Firestore ${colName}.`);
+      notify(`${item.name} saved and synced to Alpha Mate Firestore.`);
     } catch (err) {
       notify(formatFirestoreError(err, `${colName}/${item.id}`));
     } finally {
@@ -332,7 +404,7 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
     setSaving(true);
     const colName = collectionForKind(x.kind);
     try {
-      await deleteDoc(doc(db, colName, x.id));
+      await runWithTokenRetry(() => deleteDoc(doc(db, colName, x.id)));
       logAudit({
         action: 'Delete Store Item',
         category: 'Store & Gifts',
@@ -358,21 +430,36 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
     }
     setUploading(true);
     setFileName(file.name);
+    const isAnim = /\.(mp4|webm|svga)$/i.test(file.name);
+    const detectedAnim = /\.mp4$/i.test(file.name) ? 'MP4' : /\.webm$/i.test(file.name) ? 'WEBM' : /\.svga$/i.test(file.name) ? 'SVGA' : /\.gif$/i.test(file.name) ? 'GIF' : draft.animation;
     try {
       const safeKind = draft.kind.toLowerCase().replace(/[^a-z0-9]+/g, '_');
       const storageRef = ref(storage, `store_media/${safeKind}/${draft.id}/${Date.now()}_${file.name}`);
       await uploadBytes(storageRef, file);
       const url = await getDownloadURL(storageRef);
-      const isAnim = /\.(mp4|webm|svga)$/i.test(file.name);
       setDraft(d => d ? ({
         ...d,
         imageUrl: isAnim ? d.imageUrl : url,
         animationUrl: isAnim ? url : d.animationUrl,
-        animation: /\.mp4$/i.test(file.name) ? 'MP4' : /\.webm$/i.test(file.name) ? 'WEBM' : /\.svga$/i.test(file.name) ? 'SVGA' : /\.gif$/i.test(file.name) ? 'GIF' : d.animation,
+        animation: detectedAnim,
       }) : d);
       notify('Media uploaded to Firebase Storage.');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to upload media to Firebase Storage.');
+      if (!isAnim && file.type.startsWith('image/')) {
+        try {
+          const dataUrl = await compressImageFileToDataUrl(file);
+          setDraft(d => d ? ({ ...d, imageUrl: dataUrl }) : d);
+          notify('Icon prepared and ready to save to Firestore.');
+          return;
+        } catch {
+          // Fall through to message below
+        }
+      }
+      notify(
+        isAnim
+          ? 'Firebase Storage blocked animation upload. Paste a hosted https:// Animation URL in the Media / Animation tab.'
+          : (err instanceof Error ? err.message : 'Failed to upload media. You can paste a direct Icon URL in the Media / Animation tab.'),
+      );
     } finally {
       setUploading(false);
     }
@@ -385,17 +472,27 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
     const nextCats = { ...customCats, [kind]: nextList };
     setSaving(true);
     try {
-      await setDoc(doc(db, 'gift_catalog_meta', 'store_categories'), {
-        ...nextCats,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
+      await runWithTokenRetry(() =>
+        setDoc(doc(db, 'gift_catalog_meta', 'store_categories'), {
+          ...nextCats,
+          updatedAt: serverTimestamp(),
+        }, { merge: true }),
+      );
+      if (kind === 'Gifts') {
+        await runWithTokenRetry(() =>
+          setDoc(doc(db, 'gift_catalog_meta', 'categories'), {
+            categories: nextList,
+            updatedAt: serverTimestamp(),
+          }, { merge: true }),
+        ).catch(() => {});
+      }
       setCustomCats(nextCats);
       setCat(trimmed);
       setNewCat('');
       setModal(false);
       notify(`Category "${trimmed}" saved to Firestore.`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to save category.');
+      notify(formatFirestoreError(err, 'gift_catalog_meta/store_categories'));
     } finally {
       setSaving(false);
     }

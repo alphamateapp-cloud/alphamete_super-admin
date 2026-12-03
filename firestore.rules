@@ -27,8 +27,20 @@ service cloud.firestore {
 
     function isStaffAdmin() {
       return isVerifiedEmail()
-        && exists(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower()))
-        && get(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower())).data.active != false;
+        && (
+          (
+            exists(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower())).data.active != false
+          )
+          || (
+            exists(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower().replace('[.#$\\[\\]/]', '_')))
+            && get(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower().replace('[.#$\\[\\]/]', '_'))).data.active != false
+          )
+          || (
+            exists(/databases/$(database)/documents/admin_access/$(request.auth.uid))
+            && get(/databases/$(database)/documents/admin_access/$(request.auth.uid)).data.active != false
+          )
+        );
     }
 
     function isAdmin() {
@@ -146,7 +158,13 @@ service cloud.firestore {
 
     // ── Admin-Only Collections (Audit, RBAC, Security, Finance) ──────────
     match /admin_access/{accessId} {
-      allow get: if isAdmin() || (isVerifiedEmail() && accessId == request.auth.token.email.lower());
+      allow get: if isAdmin() || (
+        isVerifiedEmail() && (
+          accessId == request.auth.token.email.lower()
+          || accessId == request.auth.token.email.lower().replace('[.#$\\[\\]/]', '_')
+          || accessId == request.auth.uid
+        )
+      );
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(accessId);
       allow update, delete: if isAdmin();
@@ -321,6 +339,18 @@ service cloud.firestore {
     match /gift_catalog_meta/{metaId} {
       allow read: if isAuthenticated();
       allow create: if isAdmin() && isValidId(metaId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /gift_categories/{catId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(catId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /giftCatalog/{giftId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(giftId);
       allow update, delete: if isAdmin();
     }
 
