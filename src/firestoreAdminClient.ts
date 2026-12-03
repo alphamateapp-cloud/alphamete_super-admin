@@ -16,7 +16,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import { auth, db, firebaseConfig, formatFirestoreError, isPermissionError, storage } from './adminFirebase';
 
 const OWNER_EMAIL = 'alphamateapp@gmail.com';
@@ -1454,6 +1454,12 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       animationMode: normalizeGiftAnimationMode(d.animationMode || d.displayMode),
       animationType: String(d.animationType || d.animation || 'sparkle'),
       loop: d.loop === true,
+      opacity: Math.max(10, Math.min(100, Math.round(Number(d.opacity ?? 100) || 100))),
+      enableSound: d.enableSound !== false && d.soundEnabled !== false,
+      soundVolume: Math.max(0, Math.min(100, Math.round(Number(d.soundVolume ?? d.volume ?? d.audioVolume ?? 85)))),
+      blendMode: String(d.blendMode || (String(d.displayMode || d.animationMode || '').toLowerCase().includes('transparent') ? 'screen' : 'normal')),
+      position: String(d.position || 'fullscreen'),
+      scale: Math.max(0.5, Math.min(1.5, Number(d.scale ?? 1) || 1)),
     };
   };
 
@@ -1522,6 +1528,14 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const animationType = String(input.animationType ?? input.animation ?? base.animationType ?? base.animation ?? 'sparkle');
     const iconEmoji = String(input.icon ?? input.emoji ?? base.icon ?? base.emoji ?? '🎁') || '🎁';
     const isAnimated = Boolean(animationUrl) || ['mp4', 'webm', 'svga', 'gif'].includes(formatLower);
+    const opacity = Math.max(10, Math.min(100, Math.round(Number(input.opacity ?? base.opacity ?? 100) || 100)));
+    const enableSound = input.enableSound !== undefined
+      ? input.enableSound !== false
+      : base.enableSound !== false;
+    const soundVolume = Math.max(0, Math.min(100, Math.round(Number(input.soundVolume ?? input.volume ?? base.soundVolume ?? base.volume ?? 85))));
+    const blendMode = String(input.blendMode ?? base.blendMode ?? (animMode === 'transparent' ? 'screen' : 'normal'));
+    const position = String(input.position ?? base.position ?? 'fullscreen');
+    const scale = Math.max(0.5, Math.min(1.5, Number(input.scale ?? base.scale ?? 1) || 1));
 
     const payload: Record<string, unknown> = {
       giftId,
@@ -1571,12 +1585,17 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       assetName: String(input.assetName ?? base.assetName ?? ''),
       animationMode: animMode,
       displayMode: animMode,
+      blendMode,
       loop: input.loop !== undefined ? input.loop === true : base.loop === true,
-      opacity: Number(base.opacity ?? 100),
-      position: String(base.position ?? 'fullscreen'),
-      scale: Number(base.scale ?? 1),
-      playbackSpeed: Number(base.playbackSpeed ?? 1),
-      enableSound: base.enableSound !== false,
+      opacity,
+      position,
+      scale,
+      playbackSpeed: Number(input.playbackSpeed ?? base.playbackSpeed ?? 1),
+      enableSound,
+      soundEnabled: enableSound,
+      soundVolume,
+      volume: soundVolume,
+      audioVolume: soundVolume,
       enableParticles: base.enableParticles !== false,
       edgeFeather: base.edgeFeather !== false,
       updatedAt: serverTimestamp(),
@@ -1591,14 +1610,26 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     return payload;
   };
 
+  const withTimeout = async <R>(promise: Promise<R>, ms: number, message: string): Promise<R> => {
+    let timer = 0;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(makeError(message, 504)), ms);
+    });
+    try {
+      return await Promise.race([promise, timeout]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   const runGiftWriteWithAuthRetry = async <R>(op: () => Promise<R>, pathLabel: string): Promise<R> => {
     try {
-      return await op();
+      return await withTimeout(op(), 20000, `Firestore save timed out for ${pathLabel}. Please try again.`);
     } catch (err) {
       if (isPermissionError(err) && auth.currentUser) {
         try {
           await auth.currentUser.getIdToken(true);
-          return await op();
+          return await withTimeout(op(), 20000, `Firestore save timed out for ${pathLabel}. Please try again.`);
         } catch (retryErr) {
           throw makeError(formatFirestoreError(retryErr, pathLabel), 403);
         }
@@ -1692,14 +1723,64 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const filename = String(data.filename || 'media.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
     const contentType = String(data.contentType || 'application/octet-stream');
     const giftId = String(data.giftId || 'new-gift').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const onProgress = typeof data.__onProgress === 'function' ? (data.__onProgress as (pct: number) => void) : undefined;
     if (!base64) throw makeError('Media file data is required.', 400);
+    onProgress?.(10);
     const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
     const path = `gift-gallery/${giftId}/${kind}-${Date.now()}-${filename}`;
 
+    const uploadWithStallGuard = () =>
+      new Promise<string>((resolve, reject) => {
+        const ref = storageRef(storage, path);
+        const task = uploadBytesResumable(ref, bytes, { contentType });
+        let settled = false;
+        let lastBytes = 0;
+
+        const failTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { task.cancel(); } catch { /* ignore */ }
+          reject(Object.assign(new Error('storage/timeout: Firebase Storage did not respond in time.'), { code: 'storage/timeout' }));
+        }, 14000);
+
+        const resetIdle = (transferred: number) => {
+          if (transferred > lastBytes) {
+            lastBytes = transferred;
+          }
+        };
+
+        task.on(
+          'state_changed',
+          snap => {
+            resetIdle(snap.bytesTransferred);
+            if (snap.totalBytes > 0) {
+              const pct = Math.min(95, Math.max(12, Math.round((snap.bytesTransferred / snap.totalBytes) * 90)));
+              onProgress?.(pct);
+            }
+          },
+          err => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(failTimer);
+            reject(err);
+          },
+          async () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(failTimer);
+            try {
+              const downloadUrl = await getDownloadURL(task.snapshot.ref);
+              onProgress?.(100);
+              resolve(downloadUrl);
+            } catch (urlErr) {
+              reject(urlErr);
+            }
+          },
+        );
+      });
+
     try {
-      const ref = storageRef(storage, path);
-      await uploadBytes(ref, bytes, { contentType });
-      const urlStr = await getDownloadURL(ref);
+      const urlStr = await uploadWithStallGuard();
       return ok({ ok: true, media: { path, url: urlStr, contentType, kind, storage: 'firebase' } });
     } catch (storageErr) {
       const code = String((storageErr as { code?: unknown })?.code || '').toLowerCase();
@@ -1709,9 +1790,12 @@ export async function dispatchFirestoreAdminRequest<T = any>(
         code.includes('unauthenticated') ||
         code.includes('permission') ||
         code.includes('retry-limit') ||
+        code.includes('canceled') ||
+        code.includes('timeout') ||
         code.includes('unknown') ||
         msg.includes('permission') ||
         msg.includes('unauthorized') ||
+        msg.includes('timeout') ||
         msg.includes('cors');
 
       if (!isStorageBlocked) {
@@ -1720,7 +1804,9 @@ export async function dispatchFirestoreAdminRequest<T = any>(
 
       if (kind === 'icon' || contentType.startsWith('image/')) {
         try {
+          onProgress?.(75);
           const dataUrl = await compressBase64ImageToDataUrl(base64, contentType);
+          onProgress?.(100);
           return ok({
             ok: true,
             media: {
@@ -1733,14 +1819,14 @@ export async function dispatchFirestoreAdminRequest<T = any>(
           });
         } catch {
           throw makeError(
-            'Firebase Storage write permission is blocked for gift icons. Please paste a direct https:// Icon URL in the Media tab or allow admin writes in Firebase Storage rules.',
+            'Firebase Storage blocked icon upload. Paste a direct https:// Icon URL in Media / Animation or allow writes in Firebase Storage Rules.',
             403,
           );
         }
       }
 
       throw makeError(
-        'Firebase Storage write permission is currently blocked for video/SVGA uploads. Paste a direct hosted Animation URL (https://...) in the Media / Animation tab, or enable admin writes for gift-gallery/** in Firebase Storage Rules.',
+        'Firebase Storage blocked video/SVGA upload (permission or timeout). Paste a direct hosted Animation URL (https://...) or allow admin writes to gift-gallery/** in Firebase Storage Rules.',
         403,
       );
     }
