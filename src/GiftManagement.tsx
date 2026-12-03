@@ -293,14 +293,6 @@ export default function GiftManagement({ section = 'Gift Management' }: { sectio
     setDraft(current => (current ? { ...current, ...patch } : current));
   };
 
-  const readBase64 = (file: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.onerror = () => reject(new Error('Could not read selected media file.'));
-      reader.readAsDataURL(file);
-    });
-
   // Upload immediately when a file is selected so progress & completion appear BEFORE saving!
   const handleMediaSelect = async (file: File | undefined, explicitKind: 'icon' | 'animation') => {
     if (!file || !draft) return;
@@ -331,10 +323,9 @@ export default function GiftManagement({ section = 'Gift Management' }: { sectio
       setLocalIconPreview(blobUrl);
       setIconUpload({ status: 'uploading', progress: 8, fileName: file.name, message: 'Uploading icon…' });
       try {
-        const base64 = await readBase64(file);
-        const contentType = file.type || 'image/png';
+        const contentType = file.type || (lower.endsWith('.webp') ? 'image/webp' : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg' : 'image/png');
         const res = await api.uploadMedia(
-          { giftId: targetGiftId, filename: file.name, contentType, kind: 'icon', base64 },
+          { giftId: targetGiftId, filename: file.name, contentType, kind: 'icon', file },
           pct => setIconUpload(prev => ({ ...prev, status: 'uploading', progress: pct, message: `Uploading icon… ${pct}%` })),
         );
         if (!res.data?.ok || !res.data?.media?.url) {
@@ -358,7 +349,7 @@ export default function GiftManagement({ section = 'Gift Management' }: { sectio
           status: 'done',
           progress: 100,
           fileName: file.name,
-          message: res.data.media.storage === 'inline-fallback' ? 'Icon optimized & ready' : 'Icon uploaded',
+          message: res.data.media.storage === 'inline-fallback' ? 'Icon optimized & ready' : 'Icon uploaded & ready',
         });
         notify(`Icon "${file.name}" uploaded successfully.`);
       } catch (err) {
@@ -396,10 +387,9 @@ export default function GiftManagement({ section = 'Gift Management' }: { sectio
     }
 
     try {
-      const base64 = await readBase64(file);
-      const contentType = file.type || (lower.endsWith('.webm') ? 'video/webm' : lower.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream');
+      const contentType = file.type || (lower.endsWith('.webm') ? 'video/webm' : lower.endsWith('.mp4') ? 'video/mp4' : lower.endsWith('.gif') ? 'image/gif' : 'application/octet-stream');
       const res = await api.uploadMedia(
-        { giftId: targetGiftId, filename: file.name, contentType, kind: 'animation', base64 },
+        { giftId: targetGiftId, filename: file.name, contentType, kind: 'animation', file },
         pct => setAnimUpload(prev => ({ ...prev, status: 'uploading', progress: pct, message: `Uploading ${detectedFormat}… ${pct}%` })),
       );
       if (!res.data?.ok || !res.data?.media?.url) {

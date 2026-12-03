@@ -25,7 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { auth, firebaseConfig, googleProvider, testFirestoreConnection } from './adminFirebase';
-import { api } from './adminApi';
+import { api, isUsingDirectFirestore } from './adminApi';
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const OWNER_EMAIL = 'alphamateapp@gmail.com';
@@ -139,7 +139,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         setFirebaseStatus({
           ...status,
           connected: true,
-          mode: 'railway',
+          mode: isUsingDirectFirestore() ? 'client' : 'railway',
           projectId: status.projectId || status.firebase?.projectId || firebaseConfig.projectId,
           databaseId: status.databaseId || status.firebase?.databaseId || firebaseConfig.firestoreDatabaseId,
         });

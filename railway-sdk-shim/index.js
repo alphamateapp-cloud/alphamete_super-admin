@@ -130,10 +130,11 @@ export function router(routes) {
     const url = new URL(req.url || '/', 'http://localhost');
     let pathname = url.pathname;
     if (pathname === '/api/admin/status') pathname = '/api/admin/firebase-status';
+    const matchMethod = method === 'HEAD' ? 'GET' : method;
     let selected = null;
     let params = {};
     for (const candidate of compiled) {
-      if (candidate.method !== method) continue;
+      if (candidate.method !== matchMethod) continue;
       const match = candidate.regex.exec(pathname);
       if (!match) continue;
       selected = candidate;
@@ -149,17 +150,28 @@ export function router(routes) {
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const raw = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+      const rawBuffer = chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
+      const reqContentType = String(req.headers['content-type'] || '').toLowerCase();
+      const shouldParseJson =
+        rawBuffer.length > 0 &&
+        (!reqContentType || reqContentType.includes('application/json') || reqContentType.includes('+json'));
       let body = {};
-      if (raw) {
-        try { body = JSON.parse(raw); }
+      if (shouldParseJson) {
+        try { body = JSON.parse(rawBuffer.toString('utf8')); }
         catch {
           res.writeHead(400, { ...cors, 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'invalid_json_body' }));
           return;
         }
       }
-      const ctx = { req, params, body, query: Object.fromEntries(url.searchParams.entries()), user: undefined };
+      const ctx = {
+        req,
+        params,
+        body,
+        rawBody: rawBuffer,
+        query: Object.fromEntries(url.searchParams.entries()),
+        user: undefined,
+      };
       let index = -1;
       const dispatch = async () => {
         index++;
@@ -170,10 +182,17 @@ export function router(routes) {
         return fn(ctx);
       };
       const result = await dispatch();
+      if (result?.__rawResponse) {
+        const status = result.status || 200;
+        const headers = { ...cors, ...(result.headers || {}) };
+        res.writeHead(status, headers);
+        res.end(method === 'HEAD' ? undefined : result.body);
+        return;
+      }
       const payload = result?.__adminJson ? result.data : (result === undefined ? { ok: true } : result);
       const status = result?.__adminJson ? result.status : 200;
       res.writeHead(status, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(payload));
+      res.end(method === 'HEAD' ? undefined : JSON.stringify(payload));
     } catch (error) {
       console.error('Admin API handler error:', error);
       res.writeHead(500, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });

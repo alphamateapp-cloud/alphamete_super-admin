@@ -1718,43 +1718,58 @@ export async function dispatchFirestoreAdminRequest<T = any>(
   }
 
   if (method === 'POST' && pathname === '/api/admin/gifts/media') {
-    const base64 = String(data.base64 || '');
+    const fileObj = data.file instanceof Blob ? data.file : null;
+    const base64Input = String(data.base64 || '');
     const kind = String(data.kind || 'icon');
-    const filename = String(data.filename || 'media.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const contentType = String(data.contentType || 'application/octet-stream');
+    const filename = String(data.filename || 'media.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120);
+    const contentType = String(data.contentType || (fileObj && fileObj.type) || 'application/octet-stream');
     const giftId = String(data.giftId || 'new-gift').replace(/[^a-zA-Z0-9_-]/g, '_');
     const onProgress = typeof data.__onProgress === 'function' ? (data.__onProgress as (pct: number) => void) : undefined;
-    if (!base64) throw makeError('Media file data is required.', 400);
+
+    if (!fileObj && !base64Input) throw makeError('Media file data is required.', 400);
     onProgress?.(10);
-    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+
+    let bytes: Uint8Array;
+    if (fileObj) {
+      const ab = await fileObj.arrayBuffer();
+      bytes = new Uint8Array(ab);
+    } else {
+      bytes = Uint8Array.from(atob(base64Input), c => c.charCodeAt(0));
+    }
+
+    if (bytes.byteLength > 16 * 1024 * 1024) {
+      throw makeError('Media file must be 16 MB or smaller.', 413);
+    }
+
+    const bytesToBase64 = (chunk: Uint8Array): string => {
+      let binary = '';
+      const step = 0x8000;
+      for (let i = 0; i < chunk.length; i += step) {
+        binary += String.fromCharCode(...chunk.subarray(i, i + step));
+      }
+      return btoa(binary);
+    };
+
     const path = `gift-gallery/${giftId}/${kind}-${Date.now()}-${filename}`;
 
-    const uploadWithStallGuard = () =>
+    const uploadToStorage = () =>
       new Promise<string>((resolve, reject) => {
         const ref = storageRef(storage, path);
         const task = uploadBytesResumable(ref, bytes, { contentType });
         let settled = false;
-        let lastBytes = 0;
 
         const failTimer = window.setTimeout(() => {
           if (settled) return;
           settled = true;
           try { task.cancel(); } catch { /* ignore */ }
           reject(Object.assign(new Error('storage/timeout: Firebase Storage did not respond in time.'), { code: 'storage/timeout' }));
-        }, 14000);
-
-        const resetIdle = (transferred: number) => {
-          if (transferred > lastBytes) {
-            lastBytes = transferred;
-          }
-        };
+        }, 8000);
 
         task.on(
           'state_changed',
           snap => {
-            resetIdle(snap.bytesTransferred);
             if (snap.totalBytes > 0) {
-              const pct = Math.min(95, Math.max(12, Math.round((snap.bytesTransferred / snap.totalBytes) * 90)));
+              const pct = Math.min(92, Math.max(12, Math.round((snap.bytesTransferred / snap.totalBytes) * 85)));
               onProgress?.(pct);
             }
           },
@@ -1779,33 +1794,88 @@ export async function dispatchFirestoreAdminRequest<T = any>(
         );
       });
 
-    try {
-      const urlStr = await uploadWithStallGuard();
-      return ok({ ok: true, media: { path, url: urlStr, contentType, kind, storage: 'firebase' } });
-    } catch (storageErr) {
-      const code = String((storageErr as { code?: unknown })?.code || '').toLowerCase();
-      const msg = String(storageErr instanceof Error ? storageErr.message : storageErr || '').toLowerCase();
-      const isStorageBlocked =
-        code.includes('unauthorized') ||
-        code.includes('unauthenticated') ||
-        code.includes('permission') ||
-        code.includes('retry-limit') ||
-        code.includes('canceled') ||
-        code.includes('timeout') ||
-        code.includes('unknown') ||
-        msg.includes('permission') ||
-        msg.includes('unauthorized') ||
-        msg.includes('timeout') ||
-        msg.includes('cors');
+    const storageUnavailableFlag = (globalThis as { __alphaMateStorageBucketMissing?: boolean });
+    if (!storageUnavailableFlag.__alphaMateStorageBucketMissing) {
+      try {
+        const urlStr = await uploadToStorage();
+        return ok({ ok: true, media: { path, url: urlStr, contentType, kind, storage: 'firebase' } });
+      } catch (storageErr) {
+        const code = String((storageErr as { code?: unknown })?.code || '').toLowerCase();
+        const msg = String(storageErr instanceof Error ? storageErr.message : storageErr || '').toLowerCase();
+        if (
+          code.includes('bucket-not-found') ||
+          code.includes('object-not-found') ||
+          code.includes('unknown') ||
+          code.includes('unauthorized') ||
+          code.includes('timeout') ||
+          code.includes('retry-limit') ||
+          msg.includes('404') ||
+          msg.includes('not found') ||
+          msg.includes('timeout') ||
+          msg.includes('permission')
+        ) {
+          storageUnavailableFlag.__alphaMateStorageBucketMissing = true;
+        }
+      }
+    }
 
-      if (!isStorageBlocked) {
-        throw makeError(storageErr instanceof Error ? storageErr.message : 'Gift media upload failed.', 500);
+    // Primary fallback when Firebase Storage bucket is not provisioned:
+    // Persist chunked binary asset directly to Firestore `gift_media_assets` and serve via public HTTPS media CDN route.
+    try {
+      const mediaId = `gm_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+      const chunkSize = 480 * 1024;
+      const chunkCount = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
+      const metaRef = doc(db, 'gift_media_assets', mediaId);
+
+      await runGiftWriteWithAuthRetry(
+        () =>
+          setDoc(metaRef, {
+            mediaId,
+            giftId,
+            kind,
+            filename,
+            contentType,
+            byteLength: bytes.byteLength,
+            chunkCount,
+            createdAt: serverTimestamp(),
+            createdBy: actorEmail(),
+          }),
+        `gift_media_assets/${mediaId}`,
+      );
+      onProgress?.(20);
+
+      for (let i = 0; i < chunkCount; i++) {
+        const slice = bytes.subarray(i * chunkSize, (i + 1) * chunkSize);
+        const sliceB64 = bytesToBase64(slice);
+        const chunkRef = doc(db, 'gift_media_assets', mediaId, 'chunks', String(i));
+        await runGiftWriteWithAuthRetry(
+          () => setDoc(chunkRef, { index: i, data: sliceB64 }),
+          `gift_media_assets/${mediaId}/chunks/${i}`,
+        );
+        const pct = Math.min(98, Math.round(20 + ((i + 1) / chunkCount) * 76));
+        onProgress?.(pct);
       }
 
+      const publicBase = (import.meta.env.VITE_RAILWAY_API_URL || 'https://admin2.alphamate.app').replace(/\/$/, '');
+      const url = `${publicBase}/api/public/gift-media/${encodeURIComponent(mediaId)}/${encodeURIComponent(filename)}`;
+      onProgress?.(100);
+      return ok({
+        ok: true,
+        media: {
+          path: `gift_media_assets/${mediaId}`,
+          mediaId,
+          url,
+          contentType,
+          kind,
+          storage: 'firestore-cdn',
+        },
+      });
+    } catch (chunkErr) {
       if (kind === 'icon' || contentType.startsWith('image/')) {
         try {
           onProgress?.(75);
-          const dataUrl = await compressBase64ImageToDataUrl(base64, contentType);
+          const rawB64 = base64Input || bytesToBase64(bytes);
+          const dataUrl = await compressBase64ImageToDataUrl(rawB64, contentType);
           onProgress?.(100);
           return ok({
             ok: true,
@@ -1818,15 +1888,11 @@ export async function dispatchFirestoreAdminRequest<T = any>(
             },
           });
         } catch {
-          throw makeError(
-            'Firebase Storage blocked icon upload. Paste a direct https:// Icon URL in Media / Animation or allow writes in Firebase Storage Rules.',
-            403,
-          );
+          // fall through to throw chunkErr
         }
       }
-
       throw makeError(
-        'Firebase Storage blocked video/SVGA upload (permission or timeout). Paste a direct hosted Animation URL (https://...) or allow admin writes to gift-gallery/** in Firebase Storage Rules.',
+        chunkErr instanceof Error ? chunkErr.message : 'Unable to save gift media. Please check Firestore admin permissions.',
         403,
       );
     }

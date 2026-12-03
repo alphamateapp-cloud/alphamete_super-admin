@@ -178,6 +178,8 @@
     "/hostLeaveRequests/{requestId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Host agency leave requests (camelCase)" },
     "/gifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Gift catalog" },
     "/advancedGifts/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Advanced animated gifts" },
+    "/gift_media_assets/{mediaId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Uploaded gift PNG/WEBM/MP4/SVGA/GIF media metadata" },
+    "/gift_media_assets/{mediaId}/chunks/{chunkId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Chunked binary media slices for uploaded gift assets" },
     "/gift_catalog_meta/{metaId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Gift and store categories metadata" },
     "/gift_categories/{catId}": { "schema": { "$ref": "#/entities/PlatformConfig" }, "description": "Gift categories list" },
     "/giftCatalog/{giftId}": { "schema": { "$ref": "#/entities/GiftItem" }, "description": "Mobile app gift catalog alias" },

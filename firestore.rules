@@ -52,7 +52,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_@.\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_@.-]+$');
     }
 
     function isDocOwner(data) {
@@ -334,6 +334,18 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create: if isAdmin() && isValidId(giftId);
       allow update, delete: if isAdmin();
+    }
+
+    match /gift_media_assets/{mediaId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(mediaId);
+      allow update, delete: if isAdmin();
+
+      match /chunks/{chunkId} {
+        allow read: if isAuthenticated();
+        allow create: if isAdmin() && isValidId(chunkId);
+        allow update, delete: if isAdmin();
+      }
     }
 
     match /gift_catalog_meta/{metaId} {
