@@ -1,10 +1,23 @@
 import { auth } from './adminFirebase';
 import { dispatchFirestoreAdminRequest } from './firestoreAdminClient';
 
-const API_BASE = (import.meta.env.VITE_RAILWAY_API_URL || '').replace(/\/$/, '');
 const isHostedRailwayOrigin =
   typeof window !== 'undefined' &&
   /(?:^|\.)alphamate\.app$|\.up\.railway\.app$/i.test(window.location.hostname);
+
+function resolveApiBase(): string {
+  // On the hosted Railway Admin server itself (admin2.alphamate.app / *.up.railway.app),
+  // the Admin API is always mounted on the same origin at /api/admin/*.
+  // Ignoring VITE_RAILWAY_API_URL here prevents misconfigured values like bare "alphamate.app"
+  // from turning API calls into broken relative paths (/alphamate.app/api/admin/* -> 200 index.html).
+  if (isHostedRailwayOrigin) return '';
+  const raw = String(import.meta.env.VITE_RAILWAY_API_URL || '').trim().replace(/\/$/, '');
+  if (!raw) return '';
+  if (/^https?:\/\/[^/\s]+/i.test(raw)) return raw;
+  return '';
+}
+
+const API_BASE = resolveApiBase();
 
 let useDirectFirestore = false;
 
@@ -89,6 +102,11 @@ async function request<T = any>(method: string, path: string, body?: unknown): P
       // If Railway backend is missing service account config in preview (503), fall back to direct Firestore client
       if (response.status === 503 && data?.error === 'firebase_admin_not_configured') {
         useDirectFirestore = true;
+        return dispatchFirestoreAdminRequest<T>(method, path, body);
+      }
+      // If a newer client-backed admin route is not yet mounted on Railway (404 API endpoint not found),
+      // execute only this single request via Firestore SDK without disabling Railway for other routes.
+      if (response.status === 404 && data?.error === 'API endpoint not found.') {
         return dispatchFirestoreAdminRequest<T>(method, path, body);
       }
       const error: any = new Error(data?.message || data?.error || `API request failed (${response.status})`);

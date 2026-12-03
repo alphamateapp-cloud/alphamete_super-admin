@@ -1856,7 +1856,13 @@ export async function dispatchFirestoreAdminRequest<T = any>(
         onProgress?.(pct);
       }
 
-      const publicBase = (import.meta.env.VITE_RAILWAY_API_URL || 'https://admin2.alphamate.app').replace(/\/$/, '');
+      const rawEnvBase = String(import.meta.env.VITE_RAILWAY_API_URL || '').trim().replace(/\/$/, '');
+      const validEnvBase = /^https?:\/\/[^/\s]+/i.test(rawEnvBase) ? rawEnvBase : '';
+      const hostOrigin =
+        typeof window !== 'undefined' && /(?:^|\.)alphamate\.app$|\.up\.railway\.app$/i.test(window.location.hostname)
+          ? window.location.origin
+          : '';
+      const publicBase = hostOrigin || validEnvBase || 'https://admin2.alphamate.app';
       const url = `${publicBase}/api/public/gift-media/${encodeURIComponent(mediaId)}/${encodeURIComponent(filename)}`;
       onProgress?.(100);
       return ok({
