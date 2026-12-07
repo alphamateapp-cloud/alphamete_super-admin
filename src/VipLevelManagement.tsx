@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   Crown, Coins, Users, Sparkles, Save, Pencil, ShieldCheck, Upload, Trash2, Film, RefreshCw, AlertTriangle,
 } from 'lucide-react';
-import { auth, db, storage, formatFirestoreError } from './adminFirebase';
+import { api } from './adminApi';
+import { auth, db, formatFirestoreError } from './adminFirebase';
 import { logAudit } from './auditTrail';
 
 type VIP = {
@@ -106,6 +106,7 @@ export default function VipLevelManagement({ section = 'VIP & Level Management' 
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const [confirmDeleteFrameId, setConfirmDeleteFrameId] = useState('');
 
   const notify = (s: string) => {
     setToast(s);
@@ -279,13 +280,19 @@ export default function VipLevelManagement({ section = 'VIP & Level Management' 
     }
     setUploading(true);
     try {
-      const storageRef = ref(storage, `${folder}/${Date.now()}_${file.name}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
+      const isAnim = /\.(mp4|webm|svga|gif|apng)$/i.test(file.name);
+      const qs = new URLSearchParams({
+        giftId: folder.replace(/[^a-zA-Z0-9_-]/g, '_'),
+        kind: isAnim ? 'animation' : 'icon',
+        filename: file.name,
+      }).toString();
+      const res = await api.post(`/api/admin/gifts/media?${qs}`, file);
+      const url = String(res.data?.url || '').trim();
+      if (!res.data?.ok || !url) throw new Error(res.data?.error || 'Upload did not return a media URL.');
       cb(url);
-      notify('Media uploaded to Firebase Storage.');
+      notify('Media uploaded & hosted successfully.');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Upload to Firebase Storage failed.');
+      notify(err instanceof Error ? err.message : 'Media upload failed.');
     } finally {
       setUploading(false);
     }
@@ -351,6 +358,14 @@ export default function VipLevelManagement({ section = 'VIP & Level Management' 
     try {
       await deleteDoc(doc(db, 'vip_frames', f.id));
       setFrames(a => a.filter(x => x.id !== f.id));
+      setConfirmDeleteFrameId('');
+      logAudit({
+        action: 'Delete VIP Animation Frame',
+        category: 'VIP & Levels',
+        target: f.name,
+        targetId: f.id,
+        description: `Deleted VIP ${f.vip} animation frame from Firestore.`,
+      });
       notify('Frame removed from Firestore.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to remove frame.');
@@ -626,9 +641,20 @@ export default function VipLevelManagement({ section = 'VIP & Level Management' 
                       <p>SVGA asset saved in Storage · <a href={f.url} target="_blank" rel="noreferrer" style={{ color: '#c89bff' }}>View file</a></p>
                     )}
                   </div>
-                  <button className="vlm-ghost" onClick={() => void removeFrame(f)} disabled={saving}>
-                    <Trash2 size={12} /> Remove
-                  </button>
+                  {confirmDeleteFrameId === f.id ? (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="vlm-ghost" style={{ background: '#7f1d1d', borderColor: '#dc2626' }} onClick={() => void removeFrame(f)} disabled={saving}>
+                        <Trash2 size={12} /> Confirm Delete
+                      </button>
+                      <button className="vlm-ghost" onClick={() => setConfirmDeleteFrameId('')} disabled={saving}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button className="vlm-ghost" onClick={() => setConfirmDeleteFrameId(f.id)} disabled={saving}>
+                      <Trash2 size={12} /> Remove
+                    </button>
+                  )}
                 </div>
               ))
             )}

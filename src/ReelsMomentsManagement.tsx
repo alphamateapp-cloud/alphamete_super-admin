@@ -68,7 +68,11 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
   const [metricsModal, setMetricsModal] = useState(false);
   const [likesDelta, setLikesDelta] = useState('0');
   const [viewsDelta, setViewsDelta] = useState('0');
+  const [commentsDelta, setCommentsDelta] = useState('0');
   const [metricsReason, setMetricsReason] = useState('Correction after review');
+  const [commentsList, setCommentsList] = useState<Array<{ id: string; userId: string; userName: string; text: string; createdAt: string }>>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState('');
   const inFlight = useRef(false);
 
   const key = (r: Reel) => r.collection + ':' + r.id;
@@ -107,6 +111,47 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
   }, [load]);
 
   const selected = reels.find(r => key(r) === selectedKey) || reels[0];
+
+  const loadComments = useCallback(async (reel: Reel | undefined) => {
+    if (!reel) {
+      setCommentsList([]);
+      return;
+    }
+    setCommentsLoading(true);
+    try {
+      const r = await api.get(
+        `/api/admin/reels/${encodeURIComponent(reel.collection)}/${encodeURIComponent(reel.id)}/comments`,
+      );
+      setCommentsList(Array.isArray(r.data?.comments) ? r.data.comments : []);
+    } catch {
+      setCommentsList([]);
+    } finally {
+      setCommentsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setConfirmDeleteCommentId('');
+    void loadComments(selected);
+  }, [selected?.collection, selected?.id, loadComments]);
+
+  const deleteComment = async (commentId: string) => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const r = await api.delete(
+        `/api/admin/reels/${encodeURIComponent(selected.collection)}/${encodeURIComponent(selected.id)}/comments/${encodeURIComponent(commentId)}`,
+      );
+      if (!r.data?.ok) throw new Error(r.data?.error || 'Could not delete comment');
+      setConfirmDeleteCommentId('');
+      setNotice('Comment deleted from Firestore.');
+      await Promise.all([loadComments(selected), load()]);
+    } catch (e: any) {
+      setNotice(e?.response?.data?.error || e?.message || 'Could not delete comment');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const counts = {
     all: reels.length,
@@ -168,7 +213,8 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
     if (!selected) return;
     const ld = Number(likesDelta || 0);
     const vd = Number(viewsDelta || 0);
-    if (!Number.isSafeInteger(ld) || !Number.isSafeInteger(vd) || (!ld && !vd)) {
+    const cd = Number(commentsDelta || 0);
+    if (!Number.isSafeInteger(ld) || !Number.isSafeInteger(vd) || !Number.isSafeInteger(cd) || (!ld && !vd && !cd)) {
       setNotice('Enter a non-zero whole-number adjustment.');
       return;
     }
@@ -180,13 +226,14 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
     try {
       const r = await api.post(
         '/api/admin/reels/' + encodeURIComponent(selected.collection) + '/' + encodeURIComponent(selected.id) + '/stats',
-        { likesDelta: ld, viewsDelta: vd, reason: metricsReason.trim() },
+        { likesDelta: ld, viewsDelta: vd, commentsDelta: cd, reason: metricsReason.trim() },
       );
       if (!r.data?.ok) throw new Error(r.data?.error || 'Metric correction failed');
       setNotice('Metric correction saved to Firestore.');
       setMetricsModal(false);
       setLikesDelta('0');
       setViewsDelta('0');
+      setCommentsDelta('0');
       await load();
     } catch (e: any) {
       setNotice(e?.response?.data?.diagnosticMessage || e?.message || 'Could not adjust reel metrics');
@@ -492,8 +539,68 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
               <h3 className="reel-action-title">Admin Metric Correction</h3>
               <p className="text-xs text-gray-400">Audited corrections to stored counts in Firestore.</p>
               <button className="edit" disabled={busy} onClick={() => setMetricsModal(true)}>
-                Adjust Likes / Views
+                Adjust Likes / Views / Comments
               </button>
+
+              <h3 className="reel-action-title">Comments ({commentsList.length})</h3>
+              <div style={{ maxHeight: 190, overflowY: 'auto', display: 'grid', gap: 6, marginBottom: 10 }}>
+                {commentsLoading ? (
+                  <p className="text-xs text-gray-400">Loading comments from Firestore…</p>
+                ) : commentsList.length === 0 ? (
+                  <p className="text-xs text-gray-400">No comments stored on this reel.</p>
+                ) : (
+                  commentsList.map(c => (
+                    <div
+                      key={c.id}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid #3c294f',
+                        background: '#120a1f',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        alignItems: 'flex-start',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, fontSize: 11 }}>
+                        <b style={{ display: 'block', color: '#e9d5ff' }}>{c.userName}</b>
+                        <span style={{ display: 'block', color: '#d5c7e6', wordBreak: 'break-word' }}>{c.text || '—'}</span>
+                        <small style={{ color: '#8f7ba6' }}>
+                          {c.createdAt ? new Date(c.createdAt).toLocaleString() : ''}
+                        </small>
+                      </div>
+                      {confirmDeleteCommentId === c.id ? (
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          <button
+                            disabled={busy}
+                            onClick={() => void deleteComment(c.id)}
+                            style={{ padding: '3px 7px', borderRadius: 6, background: '#9f1239', color: '#fff', border: 0, fontSize: 10, cursor: 'pointer' }}
+                          >
+                            Delete
+                          </button>
+                          <button
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteCommentId('')}
+                            style={{ padding: '3px 7px', borderRadius: 6, background: '#2a1d3d', color: '#fff', border: 0, fontSize: 10, cursor: 'pointer' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          title="Delete comment"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteCommentId(c.id)}
+                          style={{ padding: '4px 6px', borderRadius: 6, background: '#3a1728', color: '#fda4af', border: 0, cursor: 'pointer', flexShrink: 0 }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
 
               <h3 className="reel-action-title">Moderation Actions</h3>
               <div className="reel-moderation-grid">
@@ -573,7 +680,7 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
             style={{ width: 'min(440px, 100%)', padding: 18, background: '#1a1029', border: '1px solid #76509b', borderRadius: 12, color: '#f7f0ff' }}
             onClick={e => e.stopPropagation()}
           >
-            <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Adjust Likes / Views</h3>
+            <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>Adjust Likes / Views / Comments</h3>
             <div style={{ display: 'grid', gap: 10 }}>
               <label style={{ display: 'grid', gap: 5, fontSize: 11 }}>
                 Likes adjustment (+/-)
@@ -590,6 +697,15 @@ export default function ReelsMomentsManagement({ section = 'Reels / Moments' }: 
                   type="number"
                   value={viewsDelta}
                   onChange={e => setViewsDelta(e.target.value)}
+                  style={{ padding: 10, borderRadius: 7, border: '1px solid #4b3264', background: '#0d0817', color: '#fff' }}
+                />
+              </label>
+              <label style={{ display: 'grid', gap: 5, fontSize: 11 }}>
+                Comments adjustment (+/-)
+                <input
+                  type="number"
+                  value={commentsDelta}
+                  onChange={e => setCommentsDelta(e.target.value)}
                   style={{ padding: 10, borderRadius: 7, border: '1px solid #4b3264', background: '#0d0817', color: '#fff' }}
                 />
               </label>

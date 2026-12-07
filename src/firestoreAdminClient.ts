@@ -82,6 +82,19 @@ function actorEmail(): string {
   return String(auth.currentUser?.email || OWNER_EMAIL).trim().toLowerCase();
 }
 
+function actorUid(): string {
+  return String(auth.currentUser?.uid || '');
+}
+
+function makeIdempotentTxRef(requestId: unknown) {
+  const clean = String(requestId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 80);
+  if (clean) return { ref: doc(db, 'coin_transactions', `tx_${clean}`), isIdempotent: true, requestId: clean };
+  return { ref: doc(collection(db, 'coin_transactions')), isIdempotent: false, requestId: '' };
+}
+
 function emailKey(email: string): string {
   return email
     .trim()
@@ -120,12 +133,14 @@ function stampMs(value: unknown): number {
 function safeUserRecord(id: string, data: Record<string, unknown>) {
   const fields = [
     'displayName', 'name', 'fullName', 'username', 'userName', 'handle',
-    'uniqueId', 'uid', 'userId', 'avatar', 'photoURL', 'photoUrl', 'profileImage',
+    'uniqueId', 'uid', 'userId', 'avatar', 'avatarUrl', 'photoURL', 'photoUrl', 'profileImage', 'profileImageUrl',
     'level', 'currentLevel', 'vip', 'vipLevel', 'isVerified', 'verified', 'blueTick',
     'coins', 'coinBalance', 'diamonds', 'totalEarned', 'earnedCoins', 'totalSpent', 'spentCoins',
-    'isLive', 'liveEnabled', 'isPartyEnabled', 'partyEnabled',
+    'isLive', 'liveEnabled', 'isPartyEnabled', 'partyEnabled', 'isHost',
+    'agencyId', 'hostAgencyId', 'agency_id', 'warningCount', 'lastAdminWarning',
+    'isDeviceLocked', 'deviceLocked', 'isDeviceBanned', 'isIpBanned',
     'status', 'isActive', 'isBlocked', 'isSuspended', 'isDeleted', 'moderationReason',
-    'country', 'email', 'phone', 'phoneNumber', 'createdAt', 'createdAtMs', 'lastSeenAt', 'lastSeenAtMs',
+    'country', 'email', 'emailAddress', 'phone', 'phoneNumber', 'createdAt', 'createdAtMs', 'lastSeenAt', 'lastSeenAtMs',
   ];
   const safe: Record<string, unknown> = {};
   for (const f of fields) {
@@ -267,6 +282,47 @@ function classifyLiveSessionStatus(d: Record<string, unknown>): {
   return { status: 'Ended', endedAt: updatedAt, updatedAt };
 }
 
+function extractParticipants(d: Record<string, unknown>): Array<{ uid: string; name: string; role: string }> {
+  const out: Array<{ uid: string; name: string; role: string }> = [];
+  const seen = new Set<string>();
+  const pushEntry = (item: unknown, fallbackRole: string) => {
+    if (typeof item === 'string' && item.trim()) {
+      const uid = item.trim();
+      if (!seen.has(uid)) {
+        seen.add(uid);
+        out.push({ uid, name: uid, role: fallbackRole });
+      }
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    const uid = String(first(obj, ['uid', 'userId', 'id', 'hostId'], '')).trim();
+    const name = String(first(obj, ['displayName', 'name', 'username', 'userName'], uid || 'Participant')).trim();
+    if (!uid && !name) return;
+    const key = uid || name;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ uid: uid || key, name, role: String(obj.role || fallbackRole) });
+  };
+
+  for (const seatKey of ['seats', 'micSeats', 'seatMap']) {
+    const seats = d[seatKey];
+    if (Array.isArray(seats)) seats.forEach(s => pushEntry(s, 'Seat'));
+    else if (seats && typeof seats === 'object') Object.values(seats as Record<string, unknown>).forEach(s => pushEntry(s, 'Seat'));
+  }
+  for (const key of ['participants', 'members', 'onlineUsers', 'activeUsers', 'viewers', 'audience']) {
+    const val = d[key];
+    if (Array.isArray(val)) val.forEach(v => pushEntry(v, 'Viewer'));
+    else if (val && typeof val === 'object' && !('toDate' in val)) {
+      Object.entries(val as Record<string, unknown>).forEach(([k, v]) => {
+        if (v && typeof v === 'object') pushEntry({ uid: k, ...(v as Record<string, unknown>) }, 'Viewer');
+        else if (v) pushEntry(k, 'Viewer');
+      });
+    }
+  }
+  return out.slice(0, 60);
+}
+
 function normalizeLive(colName: string, id: string, d: Record<string, unknown>) {
   const nested = (
     d.host && typeof d.host === 'object'
@@ -323,6 +379,7 @@ function normalizeLive(colName: string, id: string, d: Record<string, unknown>) 
     started,
     endedAt,
     updatedAt,
+    participants: extractParticipants(d),
     reason: String(first(d, ['adminReason', 'suspensionReason', 'moderationReason'], '')),
     rawFields: Object.keys(d),
   };
@@ -477,23 +534,32 @@ export async function dispatchFirestoreAdminRequest<T = any>(
   if (method === 'GET' && pathname === '/api/admin/access') {
     const email = actorEmail();
     if (email === OWNER_EMAIL) {
-      return ok({ ok: true, email, isOwner: true, visibleMenus: MENU_LABELS, permissions: ['*'] });
+      return ok({ ok: true, email, isOwner: true, role: 'Super Admin', visibleMenus: MENU_LABELS, permissions: ['*'] });
     }
-    const snap = await getDoc(doc(db, 'admin_access', emailKey(email)));
-    if (!snap.exists()) {
+    let snap = await getDoc(doc(db, 'admin_access', email)).catch(() => null);
+    if (!snap || !snap.exists()) {
+      snap = await getDoc(doc(db, 'admin_access', emailKey(email))).catch(() => null);
+    }
+    const ownerOnly = new Set(['Admin & Staff Management', 'Roles & Permissions']);
+    const nonOwnerMenus = MENU_LABELS.filter(m => !ownerOnly.has(m));
+    if (!snap || !snap.exists()) {
       if (!SUBADMIN_EMAILS.includes(email)) throw makeError('Not authorized', 403);
-      return ok({ ok: true, email, isOwner: false, visibleMenus: MENU_LABELS, permissions: ['*'] });
+      return ok({ ok: true, email, isOwner: false, role: 'Sub Admin', visibleMenus: nonOwnerMenus, permissions: nonOwnerMenus.map(m => `${m}:Manage`) });
     }
     const d = snap.data() as Record<string, unknown>;
-    if (d.active === false) throw makeError('Account disabled', 403);
-    const savedMenus = Array.isArray(d.visibleMenus) ? d.visibleMenus.filter((v): v is string => typeof v === 'string') : [];
+    if (d.active === false || String(d.status || '').toLowerCase() === 'inactive') throw makeError('Account disabled', 403);
+    const savedMenus = Array.isArray(d.visibleMenus) ? d.visibleMenus.filter((v): v is string => typeof v === 'string' && !ownerOnly.has(v)) : [];
+    const savedModPerms = Array.isArray(d.modulePermissions) ? d.modulePermissions.filter((v): v is string => typeof v === 'string' && !ownerOnly.has(v)) : [];
     const savedPerms = Array.isArray(d.permissions) ? d.permissions.filter((v): v is string => typeof v === 'string') : [];
+    const effectiveMenus = savedMenus.length ? savedMenus : savedModPerms.length ? savedModPerms : nonOwnerMenus;
+    const effectivePerms = savedPerms.length ? savedPerms : effectiveMenus.map(m => `${m}:Manage`);
     return ok({
       ok: true,
       email,
       isOwner: false,
-      visibleMenus: savedMenus.length ? savedMenus : MENU_LABELS,
-      permissions: savedPerms.length ? savedPerms : ['*'],
+      role: String(d.role || 'Sub Admin'),
+      visibleMenus: effectiveMenus,
+      permissions: effectivePerms,
     });
   }
 
@@ -599,9 +665,11 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     }
     recentEvents.sort((a, b) => b.ms - a.ms);
 
+    const rangeParam = String(queryParams.range || '7d').toLowerCase();
+    const daysCount = rangeParam === '30d' ? 30 : rangeParam === '90d' ? 90 : rangeParam === '1d' ? 1 : 7;
     const growthSeries = Array.from(growthBuckets.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .slice(-7)
+      .slice(-daysCount)
       .map(([date, count]) => ({ date, count }));
 
     const regularUsers = Math.max(0, users.length - vipUsers);
@@ -635,7 +703,7 @@ export async function dispatchFirestoreAdminRequest<T = any>(
   // 4. Users CRUD
   if (method === 'GET' && pathname === '/api/admin/users') {
     const n = Number(queryParams.limit || 50);
-    const max = Number.isFinite(n) ? Math.min(200, Math.max(1, Math.floor(n))) : 50;
+    const max = Number.isFinite(n) ? Math.min(500, Math.max(1, Math.floor(n))) : 50;
     try {
       const col = collection(db, 'users');
       const [snap, countSnap] = await Promise.all([
@@ -655,6 +723,67 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     } catch (err) {
       throw makeError(formatFirestoreError(err, 'users'), isPermissionError(err) ? 403 : 500);
     }
+  }
+
+  const userHistMatch = /^\/api\/admin\/users\/([^/]+)\/history$/.exec(pathname);
+  if (method === 'GET' && userHistMatch) {
+    const userId = decodeURIComponent(userHistMatch[1]);
+    const [txRows, warnRows, auditRows, deviceSnap] = await Promise.all([
+      safeGetDocs('coin_transactions', 400),
+      safeGetDocs('user_warnings', 200),
+      safeGetDocs('admin_audit_logs', 300),
+      getDocs(query(collection(db, 'users', userId, 'deviceSessions'), limit(50))).catch(() => null),
+    ]);
+    const transactions = txRows
+      .filter(t => String(t.userId || t.uid || '') === userId)
+      .map(t => ({
+        id: t.id,
+        type: String(t.type || 'Transaction'),
+        direction: String(t.direction || ''),
+        amount: Number(t.amount || 0),
+        balanceBefore: Number(t.balanceBefore ?? 0),
+        balanceAfter: Number(t.balanceAfter ?? 0),
+        reason: String(t.reason || ''),
+        createdBy: String(t.createdBy || ''),
+        createdAt: asIso(t.createdAt ?? t.timestamp),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 50);
+    const warnings = warnRows
+      .filter(w => String(w.userId || w.uid || '') === userId)
+      .map(w => ({
+        id: w.id,
+        message: String(w.message || w.reason || ''),
+        source: String(w.source || 'admin'),
+        createdBy: String(w.createdBy || ''),
+        createdAt: asIso(w.createdAt ?? w.timestamp),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 30);
+    const deviceSessions = (deviceSnap?.docs || []).map(d => {
+      const s = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        deviceId: String(s.deviceId || d.id),
+        deviceModel: String(s.deviceModel || s.model || ''),
+        ipAddress: String(s.ipAddress || s.ip || ''),
+        location: typeof s.location === 'string' ? s.location : '',
+        isLocked: s.isLocked === true || s.isBanned === true,
+        lastSeenAt: asIso(s.lastSeenAt ?? s.updatedAt ?? s.createdAt),
+      };
+    });
+    const audit = auditRows
+      .filter(a => String(a.targetId || a.target || '') === userId)
+      .map(a => ({
+        id: a.id,
+        action: String(a.action || ''),
+        description: String(a.description || ''),
+        createdBy: String(a.createdBy || ''),
+        createdAt: asIso(a.createdAt ?? a.timestamp),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 30);
+    return ok({ ok: true, userId, transactions, warnings, deviceSessions, audit });
   }
 
   const userPutMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(pathname);
@@ -694,7 +823,18 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       update[target] = value;
     }
     update.adminUpdatedAt = serverTimestamp();
+    update.adminUpdatedBy = actorEmail();
     await setDoc(ref, update, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: data.status ? `User Status: ${String(data.status)}` : 'Update User Profile',
+      category: 'User Management',
+      target: String(existing.displayName || existing.username || userId),
+      targetId: userId,
+      description: `Updated fields: ${Object.keys(update).filter(k => !k.startsWith('admin')).join(', ')}${data.reason ? ` · ${String(data.reason)}` : ''}`,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
     const updated = await getDoc(ref);
     return ok({ ok: true, user: safeUserRecord(updated.id, (updated.data() || {}) as Record<string, unknown>), updatedFields: Object.keys(update) });
   }
@@ -712,9 +852,20 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       message,
       createdAt: serverTimestamp(),
       createdBy: actorEmail(),
+      adminUid: actorUid(),
       status: 'Issued',
     });
     await setDoc(ref, { lastAdminWarning: message, lastWarningAt: serverTimestamp(), warningCount: increment(1) }, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Send User Warning',
+      category: 'User Management',
+      target: userId,
+      targetId: userId,
+      description: message,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
     return ok({ ok: true, warning: { message, status: 'Issued' } });
   }
 
@@ -724,7 +875,17 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const ref = doc(db, 'users', userId);
     const snap = await getDoc(ref);
     if (!snap.exists()) throw makeError('User not found', 404);
-    await setDoc(ref, { isDeleted: true, status: 'Deleted', isActive: false, deletedAt: serverTimestamp() }, { merge: true });
+    await setDoc(ref, { isDeleted: true, status: 'Deleted', isActive: false, deletedAt: serverTimestamp(), deletedBy: actorEmail() }, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Delete User (Soft)',
+      category: 'User Management',
+      target: userId,
+      targetId: userId,
+      description: 'Marked user account as Deleted in Firestore.',
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
     return ok({ ok: true, deleted: true, mode: 'soft_delete' });
   }
 
@@ -1073,6 +1234,7 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const id = decodeURIComponent(reelStatsMatch[2]);
     const likesDelta = Number(data.likesDelta || 0);
     const viewsDelta = Number(data.viewsDelta || 0);
+    const commentsDelta = Number(data.commentsDelta || 0);
     const reason = String(data.reason || 'Admin metric correction');
     const targetSegs = [...colPath.split('/').filter(Boolean), id];
     const targetRef = doc(db, targetSegs[0], ...targetSegs.slice(1));
@@ -1081,9 +1243,73 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const d = snap.data() as Record<string, unknown>;
     const likeField = ['likes', 'likeCount', 'totalLikes'].find(k => Object.prototype.hasOwnProperty.call(d, k)) || 'likes';
     const viewField = ['views', 'viewCount', 'totalViews'].find(k => Object.prototype.hasOwnProperty.call(d, k)) || 'views';
-    await setDoc(targetRef, { [likeField]: increment(likesDelta), [viewField]: increment(viewsDelta), adminMetricsAdjustedAt: serverTimestamp(), adminMetricsAdjustedBy: actorEmail() }, { merge: true });
-    await addDoc(collection(db, 'admin_audit_logs'), { action: 'Reel metrics adjusted', category: 'Reels / Moments', target: id, targetId: id, description: reason, likesDelta, viewsDelta, createdAt: serverTimestamp(), createdBy: actorEmail() }).catch(() => {});
-    return ok({ ok: true, likesDelta, viewsDelta });
+    const commentField = ['comments', 'commentCount', 'totalComments'].find(k => Object.prototype.hasOwnProperty.call(d, k)) || 'comments';
+    const patch: Record<string, unknown> = {
+      adminMetricsAdjustedAt: serverTimestamp(),
+      adminMetricsAdjustedBy: actorEmail(),
+    };
+    if (likesDelta !== 0) patch[likeField] = increment(likesDelta);
+    if (viewsDelta !== 0) patch[viewField] = increment(viewsDelta);
+    if (commentsDelta !== 0) patch[commentField] = increment(commentsDelta);
+    await setDoc(targetRef, patch, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Reel metrics adjusted',
+      category: 'Reels / Moments',
+      target: id,
+      targetId: id,
+      description: reason,
+      likesDelta,
+      viewsDelta,
+      commentsDelta,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
+    return ok({ ok: true, likesDelta, viewsDelta, commentsDelta });
+  }
+
+  const reelCommentsGetMatch = /^\/api\/admin\/reels\/(.+)\/([^/]+)\/comments$/.exec(pathname);
+  if (method === 'GET' && reelCommentsGetMatch) {
+    const colPath = decodeURIComponent(reelCommentsGetMatch[1]);
+    const id = decodeURIComponent(reelCommentsGetMatch[2]);
+    const targetSegs = [...colPath.split('/').filter(Boolean), id, 'comments'];
+    const subSnap = await getDocs(query(collection(db, targetSegs[0], ...targetSegs.slice(1)), limit(100))).catch(() => null);
+    const comments = (subSnap?.docs || [])
+      .map(d => {
+        const c = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          userId: String(first(c, ['userId', 'uid', 'authorId'], '')),
+          userName: String(first(c, ['displayName', 'userName', 'username', 'authorName', 'name'], 'User')),
+          text: String(first(c, ['text', 'comment', 'content', 'message'], '')),
+          createdAt: asIso(c.createdAt ?? c.timestamp),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return ok({ ok: true, comments, count: comments.length });
+  }
+
+  const reelCommentDelMatch = /^\/api\/admin\/reels\/(.+)\/([^/]+)\/comments\/([^/]+)$/.exec(pathname);
+  if (method === 'DELETE' && reelCommentDelMatch) {
+    const colPath = decodeURIComponent(reelCommentDelMatch[1]);
+    const id = decodeURIComponent(reelCommentDelMatch[2]);
+    const commentId = decodeURIComponent(reelCommentDelMatch[3]);
+    const reelSegs = [...colPath.split('/').filter(Boolean), id];
+    const commentRef = doc(db, reelSegs[0], ...reelSegs.slice(1), 'comments', commentId);
+    await deleteDoc(commentRef);
+    const reelRef = doc(db, reelSegs[0], ...reelSegs.slice(1));
+    await setDoc(reelRef, { commentCount: increment(-1), comments: increment(-1) }, { merge: true }).catch(() => {});
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Delete Reel Comment',
+      category: 'Reels / Moments',
+      target: `${id}/${commentId}`,
+      targetId: commentId,
+      description: `Removed comment ${commentId} on reel ${id}`,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
+    return ok({ ok: true, deleted: true });
   }
 
   // 7. Agencies
@@ -1198,6 +1424,44 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     });
   }
 
+  const agencyAssignMatch = /^\/api\/admin\/agencies\/([^/]+)\/hosts\/assign$/.exec(pathname);
+  if (method === 'POST' && agencyAssignMatch) {
+    const agencyId = decodeURIComponent(agencyAssignMatch[1]);
+    const identifier = String(data.userId || data.uid || data.identifier || '').trim();
+    if (!identifier) throw makeError('Host UID, Unique ID, email, or username is required', 400);
+    const agRef = doc(db, 'agencies', agencyId);
+    const agSnap = await getDoc(agRef);
+    if (!agSnap.exists()) throw makeError('Agency not found', 404);
+    const agData = agSnap.data() as Record<string, unknown>;
+    const userDoc = await findUserDoc(identifier);
+    if (!userDoc) throw makeError('No Alpha Mate user matched this UID/Unique ID/email/username.', 404);
+    await setDoc(
+      userDoc.ref,
+      {
+        agencyId,
+        hostAgencyId: agencyId,
+        agencyName: String(agData.name || ''),
+        isHost: true,
+        hostStatus: 'Active',
+        agencyAssignedAt: serverTimestamp(),
+        agencyAssignedBy: actorEmail(),
+      },
+      { merge: true },
+    );
+    await setDoc(agRef, { hostCount: increment(1), updatedAt: serverTimestamp() }, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Assign Host to Agency',
+      category: 'Agency Management',
+      target: String(first(userDoc.data, ['displayName', 'username'], userDoc.id)),
+      targetId: userDoc.id,
+      description: `Assigned host ${userDoc.id} to agency ${String(agData.name || agencyId)}`,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
+    return ok({ ok: true, hostId: userDoc.id, agencyId, message: 'Host assigned to agency.' });
+  }
+
   const agencyReleaseMatch = /^\/api\/admin\/agencies\/([^/]+)\/hosts\/([^/]+)\/release$/.exec(pathname);
   if (method === 'POST' && agencyReleaseMatch) {
     const agencyId = decodeURIComponent(agencyReleaseMatch[1]);
@@ -1215,6 +1479,16 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       if (Object.prototype.hasOwnProperty.call(d, k)) patch[k] = deleteField();
     }
     await setDoc(ref, patch, { merge: true });
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: 'Release Host from Agency',
+      category: 'Agency Management',
+      target: hostId,
+      targetId: hostId,
+      description: `Released host ${hostId} from agency ${agencyId}`,
+      adminUid: actorUid(),
+      createdAt: serverTimestamp(),
+      createdBy: actorEmail(),
+    }).catch(() => {});
     return ok({ ok: true, message: 'Host released successfully.' });
   }
 
@@ -1223,19 +1497,32 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const agencyId = decodeURIComponent(agencyCoinsMatch[1]);
     const action = String(data.action || 'add');
     const amount = Number(data.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw makeError('Positive whole amount required', 400);
     const reason = String(data.reason || 'Admin agency wallet action');
     const rupeeValue = Number(data.rupeeValue || 0);
     const discountPercent = Number(data.discountPercent || 0);
     const paymentReceived = Number(data.paymentReceived || 0);
     const agencyRef = doc(db, 'agencies', agencyId);
     const bankRef = doc(db, 'admin_finance', 'coin_bank');
-    const txRef = doc(collection(db, 'coin_transactions'));
+    const { ref: txRef, isIdempotent, requestId } = makeIdempotentTxRef(data.requestId);
     let balance = 0;
     let held = 0;
+    let agencyName = agencyId;
+    let duplicate = false;
     await runTransaction(db, async t => {
+      if (isIdempotent) {
+        const prevTx = await t.get(txRef);
+        if (prevTx.exists()) {
+          const prev = prevTx.data() as Record<string, unknown>;
+          balance = Number(prev.balanceAfter || 0);
+          duplicate = true;
+          return;
+        }
+      }
       const aSnap = await t.get(agencyRef);
       if (!aSnap.exists()) throw makeError('Agency not found', 404);
       const a = aSnap.data() as Record<string, unknown>;
+      agencyName = String(a.name || agencyId);
       const avail = Math.max(0, Math.floor(Number(a.agencyBalance ?? a.coinBalance ?? a.coins ?? a.coinStock ?? a.stock ?? 0) || 0));
       const heldCoins = Number(a.heldCoins || 0);
       if (action === 'add') {
@@ -1266,7 +1553,7 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       t.set(txRef, {
         type: action === 'add' ? 'Admin Agency Coin Issue' : `Agency Coins ${action}`,
         agencyId,
-        agencyName: String(a.name || ''),
+        agencyName,
         amount,
         rupeeValue: action === 'add' ? rupeeValue : null,
         discountPercent: action === 'add' ? discountPercent : null,
@@ -1274,12 +1561,26 @@ export async function dispatchFirestoreAdminRequest<T = any>(
         balanceBefore: avail,
         balanceAfter: balance,
         reason,
+        requestId: requestId || null,
+        adminUid: actorUid(),
         createdAt: serverTimestamp(),
         createdBy: actorEmail(),
         status: 'Completed',
       });
     });
-    return ok({ ok: true, action, balance, heldCoins: held, transactionId: txRef.id });
+    if (!duplicate) {
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: `Agency Coins (${action})`,
+        category: 'Agency Management',
+        target: agencyName,
+        targetId: agencyId,
+        description: `${action.toUpperCase()} ${amount.toLocaleString('en-US')} coins · ${reason}`,
+        adminUid: actorUid(),
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
+    }
+    return ok({ ok: true, action, balance, heldCoins: held, transactionId: txRef.id, duplicate });
   }
 
   const agencyReqMatch = /^\/api\/admin\/agencies\/requests\/([^/]+)\/resolve$/.exec(pathname);
@@ -2023,33 +2324,64 @@ export async function dispatchFirestoreAdminRequest<T = any>(
     const reason = String(data.reason || 'Owner top-up').trim() || 'Owner top-up';
     if (!Number.isSafeInteger(amount) || amount <= 0) throw makeError('Positive whole amount required', 400);
     const bankRef = doc(db, 'admin_finance', 'coin_bank');
-    const txRef = doc(collection(db, 'coin_transactions'));
+    const { ref: txRef, isIdempotent, requestId } = makeIdempotentTxRef(data.requestId);
+    let duplicate = false;
     await runTransaction(db, async t => {
+      if (isIdempotent) {
+        const prev = await t.get(txRef);
+        if (prev.exists()) {
+          duplicate = true;
+          return;
+        }
+      }
       const s = await t.get(bankRef);
       const b = (s.data() || {}) as Record<string, unknown>;
       t.set(bankRef, { available: Number(b.available || 0) + amount, totalLoaded: Number(b.totalLoaded || 0) + amount, updatedAt: serverTimestamp(), updatedBy: actorEmail() }, { merge: true });
-      t.set(txRef, { type: 'Owner Bank Refill', direction: 'Credit', amount, reason, createdAt: serverTimestamp(), createdBy: actorEmail(), status: 'Completed' });
+      t.set(txRef, { type: 'Owner Bank Refill', direction: 'Credit', amount, reason, requestId: requestId || null, adminUid: actorUid(), createdAt: serverTimestamp(), createdBy: actorEmail(), status: 'Completed' });
     });
-    return ok({ ok: true, transactionId: txRef.id });
+    if (!duplicate) {
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: 'Coin Bank Load',
+        category: 'Coins & Wallet',
+        target: 'coin_bank',
+        targetId: txRef.id,
+        description: `Loaded ${amount.toLocaleString('en-US')} coins · ${reason}`,
+        adminUid: actorUid(),
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
+    }
+    return ok({ ok: true, transactionId: txRef.id, duplicate });
   }
 
   if (method === 'POST' && pathname === '/api/admin/coins/user-adjust') {
     const identifier = String(data.userId || data.uid || '').trim();
     const action = String(data.action || '');
     const amount = Number(data.amount);
+    if (!['add', 'deduct', 'zero'].includes(action)) throw makeError('Invalid coin action', 400);
+    if (action !== 'zero' && (!Number.isSafeInteger(amount) || amount <= 0)) throw makeError('Positive whole amount required', 400);
     const reason = String(data.reason || 'Admin Recharge').trim();
     const userDoc = await findUserDoc(identifier);
     if (!userDoc) throw makeError('User not found', 404);
-    const txRef = doc(collection(db, 'coin_transactions'));
+    const { ref: txRef, isIdempotent, requestId } = makeIdempotentTxRef(data.requestId);
     let resulting = 0;
+    let duplicate = false;
     await runTransaction(db, async t => {
+      if (isIdempotent) {
+        const prev = await t.get(txRef);
+        if (prev.exists()) {
+          resulting = Number((prev.data() as Record<string, unknown>).balanceAfter || 0);
+          duplicate = true;
+          return;
+        }
+      }
       const s = await t.get(userDoc.ref);
       const d = (s.data() || {}) as Record<string, unknown>;
       const field = ['coins', 'coinBalance', 'diamonds'].find(k => Object.prototype.hasOwnProperty.call(d, k)) || 'coins';
       const before = Number(d[field] || 0);
       if (action === 'deduct' && amount > before) throw makeError('Insufficient user balance', 400);
       resulting = action === 'zero' ? 0 : action === 'add' ? before + amount : before - amount;
-      t.set(userDoc.ref, { [field]: resulting, adminCoinUpdatedAt: serverTimestamp() }, { merge: true });
+      t.set(userDoc.ref, { [field]: resulting, adminCoinUpdatedAt: serverTimestamp(), adminCoinUpdatedBy: actorEmail() }, { merge: true });
       t.set(txRef, {
         type: action === 'add' ? 'Admin User Recharge' : `User ${action}`,
         direction: action === 'add' ? 'Credit' : action === 'deduct' ? 'Debit' : 'Adjustment',
@@ -2059,35 +2391,72 @@ export async function dispatchFirestoreAdminRequest<T = any>(
         balanceBefore: before,
         balanceAfter: resulting,
         reason,
+        requestId: requestId || null,
+        adminUid: actorUid(),
         createdAt: serverTimestamp(),
         createdBy: actorEmail(),
         status: 'Completed',
       });
     });
-    return ok({ ok: true, userId: userDoc.id, balance: resulting, transactionId: txRef.id });
+    if (!duplicate) {
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: action === 'add' ? 'Add User Coins' : action === 'deduct' ? 'Deduct User Coins' : 'Reset User Coins',
+        category: 'Coins & Wallet',
+        target: userDoc.id,
+        targetId: userDoc.id,
+        description: `${action.toUpperCase()} ${action === 'zero' ? 'all' : amount.toLocaleString('en-US')} coins (new balance ${resulting.toLocaleString('en-US')}) · ${reason}`,
+        adminUid: actorUid(),
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
+    }
+    return ok({ ok: true, userId: userDoc.id, balance: resulting, transactionId: txRef.id, duplicate });
   }
 
   if (method === 'POST' && pathname === '/api/admin/coins/agency-transfer') {
     const agencyId = String(data.agencyId || '');
     const amount = Number(data.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw makeError('Positive whole amount required', 400);
     const reason = String(data.reason || '').trim();
     const bankRef = doc(db, 'admin_finance', 'coin_bank');
     const agencyRef = doc(db, 'agencies', agencyId);
-    const txRef = doc(collection(db, 'coin_transactions'));
+    const { ref: txRef, isIdempotent, requestId } = makeIdempotentTxRef(data.requestId);
+    let agencyName = agencyId;
+    let duplicate = false;
     await runTransaction(db, async t => {
+      if (isIdempotent) {
+        const prev = await t.get(txRef);
+        if (prev.exists()) {
+          duplicate = true;
+          return;
+        }
+      }
       const [bSnap, aSnap] = await Promise.all([t.get(bankRef), t.get(agencyRef)]);
       if (!aSnap.exists()) throw makeError('Agency not found', 404);
       const a = aSnap.data() as Record<string, unknown>;
+      agencyName = String(a.name || agencyId);
       const b = (bSnap.data() || {}) as Record<string, unknown>;
       const available = Number(b.available || 0);
       if (available < amount) throw makeError('Insufficient Coin Bank balance', 400);
       const oldBal = Math.max(0, Math.floor(Number(a.agencyBalance ?? a.coinBalance ?? a.coins ?? 0) || 0));
       const nextBal = oldBal + amount;
-      t.set(bankRef, { available: available - amount, totalAllocated: Number(b.totalAllocated || 0) + amount, updatedAt: serverTimestamp() }, { merge: true });
+      t.set(bankRef, { available: available - amount, totalAllocated: Number(b.totalAllocated || 0) + amount, updatedAt: serverTimestamp(), updatedBy: actorEmail() }, { merge: true });
       t.set(agencyRef, { coinBalance: nextBal, agencyBalance: nextBal, coins: nextBal, coinStock: nextBal, stock: nextBal, totalCoinsIssued: Number(a.totalCoinsIssued || 0) + amount, updatedAt: serverTimestamp() }, { merge: true });
-      t.set(txRef, { type: 'Agency Allocation', direction: 'Debit from bank / credit agency', agencyId, agencyName: String(a.name || ''), amount, reason, createdAt: serverTimestamp(), createdBy: actorEmail(), status: 'Completed' });
+      t.set(txRef, { type: 'Agency Allocation', direction: 'Debit from bank / credit agency', agencyId, agencyName, amount, balanceBefore: oldBal, balanceAfter: nextBal, reason, requestId: requestId || null, adminUid: actorUid(), createdAt: serverTimestamp(), createdBy: actorEmail(), status: 'Completed' });
     });
-    return ok({ ok: true, transactionId: txRef.id });
+    if (!duplicate) {
+      await addDoc(collection(db, 'admin_audit_logs'), {
+        action: 'Agency Coin Transfer',
+        category: 'Coins & Wallet',
+        target: agencyName,
+        targetId: agencyId,
+        description: `Transferred ${amount.toLocaleString('en-US')} coins from bank · ${reason}`,
+        adminUid: actorUid(),
+        createdAt: serverTimestamp(),
+        createdBy: actorEmail(),
+      }).catch(() => {});
+    }
+    return ok({ ok: true, transactionId: txRef.id, duplicate });
   }
 
   if (method === 'GET' && pathname === '/api/admin/coin-recipient-search') {
@@ -3079,8 +3448,8 @@ export async function dispatchFirestoreAdminRequest<T = any>(
       transactions: ['giftTransactions', 'agencyTransactions', 'coin_transactions', 'finance_ledger'],
       staff: ['admin_access'],
       audit: ['admin_audit_logs', 'adminActions', 'security_events'],
-      support: ['support_tickets'],
-      settings: ['app_settings'],
+      support: ['support_tickets', 'reports', 'complaints'],
+      settings: ['app_settings', 'app_controls', 'banners', 'announcements'],
     };
     const cols = map[mod] || [];
     const records: Record<string, unknown>[] = [];

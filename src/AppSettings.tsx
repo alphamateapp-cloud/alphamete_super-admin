@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import {
+  addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc,
+} from 'firebase/firestore';
 import {
   Settings, Save, RotateCcw, ShieldCheck, Globe2, Coins, Radio,
   Bell, FileText, CreditCard, Users, LockKeyhole, AlertTriangle, CheckCircle2, RefreshCw,
+  Megaphone, Image as ImageIcon, Trash2, Plus, Send,
 } from 'lucide-react';
+import { api } from './adminApi';
 import { auth, db, formatFirestoreError } from './adminFirebase';
 import { logAudit } from './auditTrail';
 
@@ -18,6 +22,30 @@ type Field = {
 };
 
 type Section = { id: string; title: string; description: string; icon: React.ElementType; fields: Field[] };
+
+type AnnouncementRow = {
+  id: string;
+  title: string;
+  message: string;
+  audience: string;
+  targetUid: string;
+  priority: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+};
+
+type BannerRow = {
+  id: string;
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  linkUrl: string;
+  placement: string;
+  order: number;
+  active: boolean;
+  createdAt: string;
+};
 
 const sections: Section[] = [
   {
@@ -146,6 +174,14 @@ const defaults: Record<string, string | number | boolean> = {
 
 const SETTINGS_DOC = ['app_settings', 'config'] as const;
 
+const toIso = (v: unknown): string => {
+  if (!v) return '';
+  if (typeof v === 'object' && v !== null && 'toDate' in v && typeof (v as { toDate?: unknown }).toDate === 'function') {
+    return (v as { toDate: () => Date }).toDate().toISOString();
+  }
+  return String(v);
+};
+
 export default function AppSettings() {
   const [savedValues, setSavedValues] = useState<Record<string, string | number | boolean>>(defaults);
   const [values, setValues] = useState<Record<string, string | number | boolean>>(defaults);
@@ -156,11 +192,35 @@ export default function AppSettings() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  // Broadcasts & Announcements state
+  const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
+  const [annTitle, setAnnTitle] = useState('');
+  const [annMessage, setAnnMessage] = useState('');
+  const [annAudience, setAnnAudience] = useState('All Users');
+  const [annTargetUid, setAnnTargetUid] = useState('');
+  const [annPriority, setAnnPriority] = useState('Normal');
+  const [confirmDelAnnId, setConfirmDelAnnId] = useState('');
+
+  // Banners & Promotions state
+  const [banners, setBanners] = useState<BannerRow[]>([]);
+  const [banTitle, setBanTitle] = useState('');
+  const [banSubtitle, setBanSubtitle] = useState('');
+  const [banImageUrl, setBanImageUrl] = useState('');
+  const [banLinkUrl, setBanLinkUrl] = useState('');
+  const [banPlacement, setBanPlacement] = useState('Home');
+  const [banOrder, setBanOrder] = useState('1');
+  const [banUploading, setBanUploading] = useState(false);
+  const [confirmDelBannerId, setConfirmDelBannerId] = useState('');
+
   const loadSettings = async () => {
     setLoading(true);
     setError('');
     try {
-      const snap = await getDoc(doc(db, SETTINGS_DOC[0], SETTINGS_DOC[1]));
+      const [snap, annSnap, banSnap] = await Promise.all([
+        getDoc(doc(db, SETTINGS_DOC[0], SETTINGS_DOC[1])),
+        getDocs(query(collection(db, 'announcements'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'banners'), limit(100))).catch(() => null),
+      ]);
       if (snap.exists()) {
         const data = snap.data() as Record<string, unknown>;
         const merged: Record<string, string | number | boolean> = { ...defaults };
@@ -176,6 +236,46 @@ export default function AppSettings() {
         setSavedValues({ ...defaults });
         setValues({ ...defaults });
       }
+
+      if (annSnap) {
+        const rows: AnnouncementRow[] = annSnap.docs
+          .map(d => {
+            const r = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              title: String(r.title || 'Announcement'),
+              message: String(r.message || r.body || ''),
+              audience: String(r.audience || 'All Users'),
+              targetUid: String(r.targetUid || ''),
+              priority: String(r.priority || 'Normal'),
+              active: r.active !== false,
+              createdBy: String(r.createdBy || 'Admin'),
+              createdAt: toIso(r.createdAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setAnnouncements(rows);
+      }
+
+      if (banSnap) {
+        const rows: BannerRow[] = banSnap.docs
+          .map(d => {
+            const r = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              title: String(r.title || 'Promo Banner'),
+              subtitle: String(r.subtitle || ''),
+              imageUrl: String(r.imageUrl || ''),
+              linkUrl: String(r.linkUrl || ''),
+              placement: String(r.placement || 'Home'),
+              order: Number(r.order || 1),
+              active: r.active !== false,
+              createdAt: toIso(r.createdAt),
+            };
+          })
+          .sort((a, b) => a.order - b.order);
+        setBanners(rows);
+      }
     } catch (err) {
       setError(formatFirestoreError(err, 'app_settings/config'));
     } finally {
@@ -188,6 +288,7 @@ export default function AppSettings() {
   }, []);
 
   const current = sections.find(s => s.id === active) || sections[0];
+  const isCustomTab = active === 'broadcasts' || active === 'banners';
   const changed = useMemo(
     () => Object.keys(defaults).filter(k => values[k] !== savedValues[k]),
     [values, savedValues],
@@ -263,28 +364,209 @@ export default function AppSettings() {
     }
   };
 
+  const publishAnnouncement = async () => {
+    if (!annTitle.trim() || !annMessage.trim()) {
+      notify('Announcement title and message are required.');
+      return;
+    }
+    if (annAudience === 'Specific User UID' && !annTargetUid.trim()) {
+      notify('Enter a target User UID.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const actor = auth.currentUser?.email || 'Admin';
+      const payload = {
+        title: annTitle.trim(),
+        message: annMessage.trim(),
+        body: annMessage.trim(),
+        audience: annAudience,
+        targetUid: annAudience === 'Specific User UID' ? annTargetUid.trim() : '',
+        priority: annPriority,
+        active: true,
+        createdBy: actor,
+        createdAt: serverTimestamp(),
+      };
+      const refDoc = await addDoc(collection(db, 'announcements'), payload);
+      await addDoc(collection(db, 'notifications'), {
+        ...payload,
+        announcementId: refDoc.id,
+        type: 'admin_broadcast',
+        read: false,
+      }).catch(() => {});
+      if (annAudience === 'Specific User UID' && annTargetUid.trim()) {
+        await addDoc(collection(db, 'users', annTargetUid.trim(), 'notifications'), {
+          title: payload.title,
+          body: payload.message,
+          type: 'admin_notice',
+          read: false,
+          createdBy: actor,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      logAudit({
+        action: 'Publish Announcement / Broadcast',
+        category: 'Notifications & Banners',
+        target: payload.title,
+        targetId: refDoc.id,
+        description: `Sent to ${payload.audience}${payload.targetUid ? ` (${payload.targetUid})` : ''}`,
+      });
+      setAnnTitle('');
+      setAnnMessage('');
+      setAnnTargetUid('');
+      notify('Broadcast published to Firestore (`announcements` & `notifications`).');
+      await loadSettings();
+    } catch (err) {
+      setError(formatFirestoreError(err, 'announcements'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeAnnouncement = async (row: AnnouncementRow) => {
+    setSaving(true);
+    try {
+      await deleteDoc(doc(db, 'announcements', row.id));
+      setAnnouncements(old => old.filter(x => x.id !== row.id));
+      setConfirmDelAnnId('');
+      logAudit({
+        action: 'Delete Announcement',
+        category: 'Notifications & Banners',
+        target: row.title,
+        targetId: row.id,
+        description: 'Removed announcement from Firestore.',
+      });
+      notify('Announcement deleted from Firestore.');
+    } catch (err) {
+      setError(formatFirestoreError(err, `announcements/${row.id}`));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const uploadBannerImage = async (file: File) => {
+    if (file.size > 15 * 1024 * 1024) {
+      notify('Banner image must be under 15 MB.');
+      return;
+    }
+    setBanUploading(true);
+    try {
+      const qs = new URLSearchParams({
+        giftId: `banner_${Date.now()}`,
+        kind: 'icon',
+        filename: file.name,
+      }).toString();
+      const res = await api.post(`/api/admin/gifts/media?${qs}`, file);
+      if (!res.data?.ok || !res.data?.url) throw new Error(res.data?.error || 'Banner image upload failed.');
+      setBanImageUrl(String(res.data.url));
+      notify('Banner image uploaded & ready.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Banner image upload failed.');
+    } finally {
+      setBanUploading(false);
+    }
+  };
+
+  const createBanner = async () => {
+    if (!banTitle.trim() || !banImageUrl.trim()) {
+      notify('Banner title and image URL/upload are required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const actor = auth.currentUser?.email || 'Admin';
+      const refDoc = await addDoc(collection(db, 'banners'), {
+        title: banTitle.trim(),
+        subtitle: banSubtitle.trim(),
+        imageUrl: banImageUrl.trim(),
+        linkUrl: banLinkUrl.trim(),
+        placement: banPlacement,
+        order: Math.max(1, Number(banOrder) || 1),
+        active: true,
+        createdBy: actor,
+        createdAt: serverTimestamp(),
+      });
+      logAudit({
+        action: 'Create App Banner',
+        category: 'Notifications & Banners',
+        target: banTitle.trim(),
+        targetId: refDoc.id,
+        description: `Created banner in placement "${banPlacement}".`,
+      });
+      setBanTitle('');
+      setBanSubtitle('');
+      setBanImageUrl('');
+      setBanLinkUrl('');
+      setBanOrder('1');
+      notify('Banner published to Firestore (`banners`).');
+      await loadSettings();
+    } catch (err) {
+      setError(formatFirestoreError(err, 'banners'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleBanner = async (b: BannerRow) => {
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, 'banners', b.id), { active: !b.active, updatedAt: serverTimestamp() });
+      setBanners(old => old.map(x => (x.id === b.id ? { ...x, active: !x.active } : x)));
+      notify(`Banner "${b.title}" ${b.active ? 'paused' : 'activated'}.`);
+    } catch (err) {
+      setError(formatFirestoreError(err, `banners/${b.id}`));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteBanner = async (b: BannerRow) => {
+    setSaving(true);
+    try {
+      await deleteDoc(doc(db, 'banners', b.id));
+      setBanners(old => old.filter(x => x.id !== b.id));
+      setConfirmDelBannerId('');
+      logAudit({
+        action: 'Delete App Banner',
+        category: 'Notifications & Banners',
+        target: b.title,
+        targetId: b.id,
+        description: 'Removed banner from Firestore.',
+      });
+      notify('Banner removed from Firestore.');
+    } catch (err) {
+      setError(formatFirestoreError(err, `banners/${b.id}`));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="as-page">
       <style>{`
-        .as-page{padding:22px;color:#f7f0ff}.as-head{display:flex;align-items:center;gap:13px;margin-bottom:15px}.as-icon{width:48px;height:48px;border-radius:14px;background:linear-gradient(140deg,#9b39f2,#4b168e);display:grid;place-items:center}.as-head h1{margin:0;font-size:23px}.as-head p{margin:5px 0 0;color:#ad9cbe;font-size:11px}.as-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}.as-btn{display:inline-flex;align-items:center;gap:7px;padding:9px 12px;border:1px solid #4b3264;border-radius:8px;background:#1a1028;color:#e4d6f2;font-size:10px;cursor:pointer}.as-btn:disabled{opacity:.55;cursor:not-allowed}.as-btn.primary{background:linear-gradient(100deg,#8d27e8,#5815a8);border-color:#a75df0;color:#fff}.as-btn.danger{background:#4d192a;border-color:#9e3c5a;color:#ffd0da}.as-error{display:flex;align-items:center;gap:8px;padding:11px 13px;margin-bottom:14px;border:1px solid #8a334a;background:#35131f;border-radius:9px;color:#ffc4d0;font-size:11px}.as-confirm{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;margin-bottom:14px;border:1px solid #75552a;background:#2b2011;border-radius:9px;color:#f5dba7;font-size:10px;flex-wrap:wrap}.as-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:14px}.as-nav,.as-content{border:1px solid #3c2852;background:linear-gradient(145deg,#1c122b,#100a1c);border-radius:12px;padding:12px}.as-nav button{display:flex;align-items:center;gap:9px;width:100%;padding:11px 9px;margin:2px 0;border:0;border-radius:8px;background:transparent;color:#c9b6dc;text-align:left;font-size:10px;cursor:pointer}.as-nav button.active{background:#38204e;color:#fff}.as-content h2{font-size:16px;margin:3px 0 5px}.as-desc{color:#ad9cbe;font-size:10px;margin:0 0 15px}.as-fields{display:grid;grid-template-columns:1fr 1fr;gap:11px}.as-field{padding:12px;border:1px solid #39264b;border-radius:9px;background:#140d20;min-width:0}.as-field label{display:block;font-size:10px;font-weight:700;color:#eadcf6;margin-bottom:6px}.as-field p{font-size:9px;line-height:1.5;color:#a995bd;margin:6px 0 0}.as-field input,.as-field select,.as-field textarea{width:100%;padding:9px;border:1px solid #4b3264;border-radius:7px;background:#0d0817;color:#fff;font-size:11px;box-sizing:border-box}.as-field textarea{min-height:85px;resize:vertical}.as-field.toggle{display:flex;align-items:center;justify-content:space-between;gap:10px}.as-field.toggle label{margin:0}.as-switch{width:39px;height:22px;border:0;border-radius:20px;background:#554761;padding:3px;cursor:pointer;flex:none}.as-switch i{display:block;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}.as-switch.on{background:#8534d1}.as-switch.on i{transform:translateX(17px)}.as-bottom{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px}.as-hint{color:#a995bd;font-size:9px}.as-notice{position:fixed;right:18px;bottom:18px;z-index:300;padding:12px 15px;border:1px solid #8a5eb3;border-radius:9px;background:#211532;color:#fff;font-size:10px;max-width:90vw;display:inline-flex;align-items:center;gap:8px}@media(max-width:850px){.as-layout{grid-template-columns:1fr}.as-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.as-nav button{font-size:9px}}@media(max-width:600px){.as-page{padding:13px 9px}.as-head h1{font-size:19px}.as-actions{flex-direction:column}.as-fields{grid-template-columns:1fr}.as-bottom{align-items:flex-start;flex-direction:column}}
+        .as-page{padding:22px;color:#f7f0ff}.as-head{display:flex;align-items:center;gap:13px;margin-bottom:15px}.as-icon{width:48px;height:48px;border-radius:14px;background:linear-gradient(140deg,#9b39f2,#4b168e);display:grid;place-items:center}.as-head h1{margin:0;font-size:23px}.as-head p{margin:5px 0 0;color:#ad9cbe;font-size:11px}.as-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}.as-btn{display:inline-flex;align-items:center;gap:7px;padding:9px 12px;border:1px solid #4b3264;border-radius:8px;background:#1a1028;color:#e4d6f2;font-size:10px;cursor:pointer}.as-btn:disabled{opacity:.55;cursor:not-allowed}.as-btn.primary{background:linear-gradient(100deg,#8d27e8,#5815a8);border-color:#a75df0;color:#fff}.as-btn.danger{background:#4d192a;border-color:#9e3c5a;color:#ffd0da}.as-error{display:flex;align-items:center;gap:8px;padding:11px 13px;margin-bottom:14px;border:1px solid #8a334a;background:#35131f;border-radius:9px;color:#ffc4d0;font-size:11px}.as-confirm{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;margin-bottom:14px;border:1px solid #75552a;background:#2b2011;border-radius:9px;color:#f5dba7;font-size:10px;flex-wrap:wrap}.as-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:14px}.as-nav,.as-content{border:1px solid #3c2852;background:linear-gradient(145deg,#1c122b,#100a1c);border-radius:12px;padding:12px}.as-nav button{display:flex;align-items:center;gap:9px;width:100%;padding:11px 9px;margin:2px 0;border:0;border-radius:8px;background:transparent;color:#c9b6dc;text-align:left;font-size:10px;cursor:pointer}.as-nav button.active{background:#38204e;color:#fff}.as-content h2{font-size:16px;margin:3px 0 5px}.as-desc{color:#ad9cbe;font-size:10px;margin:0 0 15px}.as-fields{display:grid;grid-template-columns:1fr 1fr;gap:11px}.as-field{padding:12px;border:1px solid #39264b;border-radius:9px;background:#140d20;min-width:0}.as-field label{display:block;font-size:10px;font-weight:700;color:#eadcf6;margin-bottom:6px}.as-field p{font-size:9px;line-height:1.5;color:#a995bd;margin:6px 0 0}.as-field input,.as-field select,.as-field textarea{width:100%;padding:9px;border:1px solid #4b3264;border-radius:7px;background:#0d0817;color:#fff;font-size:11px;box-sizing:border-box}.as-field textarea{min-height:85px;resize:vertical}.as-field.toggle{display:flex;align-items:center;justify-content:space-between;gap:10px}.as-field.toggle label{margin:0}.as-switch{width:39px;height:22px;border:0;border-radius:20px;background:#554761;padding:3px;cursor:pointer;flex:none}.as-switch i{display:block;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}.as-switch.on{background:#8534d1}.as-switch.on i{transform:translateX(17px)}.as-bottom{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px}.as-hint{color:#a995bd;font-size:9px}.as-list{display:grid;gap:9px;margin-top:14px}.as-card{padding:12px;border:1px solid #39264b;border-radius:9px;background:#140d20;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.as-notice{position:fixed;right:18px;bottom:18px;z-index:300;padding:12px 15px;border:1px solid #8a5eb3;border-radius:9px;background:#211532;color:#fff;font-size:10px;max-width:90vw;display:inline-flex;align-items:center;gap:8px}@media(max-width:850px){.as-layout{grid-template-columns:1fr}.as-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.as-nav button{font-size:9px}}@media(max-width:600px){.as-page{padding:13px 9px}.as-head h1{font-size:19px}.as-actions{flex-direction:column}.as-fields{grid-template-columns:1fr}.as-bottom{align-items:flex-start;flex-direction:column}}
       `}</style>
 
       <div className="as-head">
         <div className="as-icon"><Settings size={25} /></div>
         <div>
-          <h1>App Settings</h1>
-          <p>Live Firestore platform configuration · app_settings/config</p>
+          <h1>App Settings, Broadcasts & Banners</h1>
+          <p>Live Firestore platform configuration · announcements · promotional banners</p>
         </div>
         <div className="as-actions">
           <button className="as-btn" onClick={() => void loadSettings()} disabled={loading}>
             <RefreshCw size={14} /> {loading ? 'Loading…' : 'Reload'}
           </button>
-          <button className="as-btn" onClick={() => setConfirmReset(true)} disabled={saving}>
-            <RotateCcw size={14} /> Reset Defaults
-          </button>
-          <button className="as-btn primary" onClick={() => void save()} disabled={!dirty || saving}>
-            <Save size={14} /> {saving ? 'Saving…' : 'Save Changes'}
-          </button>
+          {!isCustomTab && (
+            <>
+              <button className="as-btn" onClick={() => setConfirmReset(true)} disabled={saving}>
+                <RotateCcw size={14} /> Reset Defaults
+              </button>
+              <button className="as-btn primary" onClick={() => void save()} disabled={!dirty || saving}>
+                <Save size={14} /> {saving ? 'Saving…' : 'Save Changes'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -310,58 +592,232 @@ export default function AppSettings() {
               </button>
             );
           })}
+          <button className={active === 'broadcasts' ? 'active' : ''} onClick={() => setActive('broadcasts')}>
+            <Megaphone size={15} /> Broadcasts &amp; Announcements ({announcements.length})
+          </button>
+          <button className={active === 'banners' ? 'active' : ''} onClick={() => setActive('banners')}>
+            <ImageIcon size={15} /> Banners &amp; Promotions ({banners.length})
+          </button>
         </nav>
 
         <section className="as-content">
-          <h2>{current.title}</h2>
-          <p className="as-desc">{current.description}</p>
-          {loading ? (
-            <p className="as-desc">Loading live configuration from Alpha Mate Firestore…</p>
-          ) : (
-            <div className="as-fields">
-              {current.fields.map(f => (
-                <div className={'as-field ' + (f.type === 'toggle' ? 'toggle' : '')} key={f.key}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <label htmlFor={'setting-' + f.key}>{f.label}</label>
-                    {f.type === 'toggle' ? <p>{f.help}</p> : null}
-                  </div>
-                  {f.type === 'toggle' ? (
-                    <button
-                      id={'setting-' + f.key}
-                      role="switch"
-                      aria-checked={Boolean(values[f.key])}
-                      className={'as-switch ' + (values[f.key] ? 'on' : '')}
-                      onClick={() => set(f.key, !values[f.key])}
-                    >
-                      <i />
-                    </button>
-                  ) : f.type === 'select' ? (
-                    <select id={'setting-' + f.key} value={String(values[f.key])} onChange={e => set(f.key, e.target.value)}>
-                      {f.options?.map(o => <option key={o}>{o}</option>)}
-                    </select>
-                  ) : f.type === 'textarea' ? (
-                    <textarea id={'setting-' + f.key} value={String(values[f.key] ?? '')} onChange={e => set(f.key, e.target.value)} />
-                  ) : (
-                    <input
-                      id={'setting-' + f.key}
-                      type={f.type === 'number' ? 'number' : 'text'}
-                      min={f.min}
-                      step={f.step}
-                      value={String(values[f.key] ?? '')}
-                      onChange={e => set(f.key, f.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
-                    />
-                  )}
-                  <p>{f.type === 'toggle' ? '' : f.help}</p>
+          {active === 'broadcasts' ? (
+            <>
+              <h2>Broadcast Notifications &amp; Announcements</h2>
+              <p className="as-desc">Send real-time platform announcements saved to Firestore (`announcements` &amp; `notifications`).</p>
+              <div className="as-fields">
+                <div className="as-field">
+                  <label>Title *</label>
+                  <input value={annTitle} onChange={e => setAnnTitle(e.target.value)} placeholder="e.g. Weekend PK Festival Live Now!" />
                 </div>
-              ))}
-            </div>
+                <div className="as-field">
+                  <label>Target Audience</label>
+                  <select value={annAudience} onChange={e => setAnnAudience(e.target.value)}>
+                    <option>All Users</option>
+                    <option>Hosts Only</option>
+                    <option>VIP Users</option>
+                    <option>Agency Owners</option>
+                    <option>Specific User UID</option>
+                  </select>
+                </div>
+                {annAudience === 'Specific User UID' && (
+                  <div className="as-field">
+                    <label>Target User UID *</label>
+                    <input value={annTargetUid} onChange={e => setAnnTargetUid(e.target.value)} placeholder="Firebase User Document ID" />
+                  </div>
+                )}
+                <div className="as-field">
+                  <label>Priority</label>
+                  <select value={annPriority} onChange={e => setAnnPriority(e.target.value)}>
+                    <option>Normal</option>
+                    <option>High</option>
+                    <option>Urgent</option>
+                  </select>
+                </div>
+                <div className="as-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Announcement Message *</label>
+                  <textarea value={annMessage} onChange={e => setAnnMessage(e.target.value)} placeholder="Write the notification message shown to Alpha Mate users..." />
+                </div>
+              </div>
+              <div className="as-bottom">
+                <span className="as-hint">Writes immediately to Firestore &amp; Audit Logs.</span>
+                <button className="as-btn primary" onClick={() => void publishAnnouncement()} disabled={saving}>
+                  <Send size={13} /> {saving ? 'Publishing…' : 'Publish Broadcast'}
+                </button>
+              </div>
+              <div className="as-list">
+                {announcements.map(row => (
+                  <div className="as-card" key={row.id}>
+                    <div style={{ flex: 1, minWidth: 200 }}>
+                      <b style={{ fontSize: 12 }}>{row.title}</b>
+                      <p style={{ margin: '4px 0', fontSize: 11, color: '#d5c7e6' }}>{row.message}</p>
+                      <small style={{ color: '#9c8ab5', fontSize: 10 }}>
+                        Audience: {row.audience}{row.targetUid ? ` (${row.targetUid})` : ''} · Priority: {row.priority} · {row.createdAt ? new Date(row.createdAt).toLocaleString() : 'Just now'}
+                      </small>
+                    </div>
+                    {confirmDelAnnId === row.id ? (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button className="as-btn danger" disabled={saving} onClick={() => void removeAnnouncement(row)}>Confirm Delete</button>
+                        <button className="as-btn" onClick={() => setConfirmDelAnnId('')}>Cancel</button>
+                      </div>
+                    ) : (
+                      <button className="as-btn danger" onClick={() => setConfirmDelAnnId(row.id)}>
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {!loading && announcements.length === 0 && (
+                  <p className="as-desc">No announcements published in Firestore yet.</p>
+                )}
+              </div>
+            </>
+          ) : active === 'banners' ? (
+            <>
+              <h2>Banners &amp; Promotional Slides</h2>
+              <p className="as-desc">Manage live promotional banners displayed inside Alpha Mate (`banners` collection).</p>
+              <div className="as-fields">
+                <div className="as-field">
+                  <label>Banner Title *</label>
+                  <input value={banTitle} onChange={e => setBanTitle(e.target.value)} placeholder="e.g. Eid Bonus Coin Sale" />
+                </div>
+                <div className="as-field">
+                  <label>Subtitle</label>
+                  <input value={banSubtitle} onChange={e => setBanSubtitle(e.target.value)} placeholder="Optional promotional caption" />
+                </div>
+                <div className="as-field">
+                  <label>Placement</label>
+                  <select value={banPlacement} onChange={e => setBanPlacement(e.target.value)}>
+                    <option>Home</option>
+                    <option>Live Lobby</option>
+                    <option>Party Rooms</option>
+                    <option>Store</option>
+                    <option>Wallet</option>
+                  </select>
+                </div>
+                <div className="as-field">
+                  <label>Display Order</label>
+                  <input type="number" min={1} value={banOrder} onChange={e => setBanOrder(e.target.value)} />
+                </div>
+                <div className="as-field">
+                  <label>Upload Banner Image (PNG / JPG / WEBP)</label>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    disabled={banUploading}
+                    onChange={e => { const f = e.target.files?.[0]; if (f) void uploadBannerImage(f); }}
+                  />
+                  <p>{banUploading ? 'Uploading banner image…' : 'Uploaded automatically to Alpha Mate media host.'}</p>
+                </div>
+                <div className="as-field">
+                  <label>Image URL *</label>
+                  <input value={banImageUrl} onChange={e => setBanImageUrl(e.target.value)} placeholder="https://... (auto-filled on upload)" />
+                </div>
+                <div className="as-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Target Link / Deep Route (Optional)</label>
+                  <input value={banLinkUrl} onChange={e => setBanLinkUrl(e.target.value)} placeholder="e.g. alphamate://store or https://..." />
+                </div>
+              </div>
+              <div className="as-bottom">
+                <span className="as-hint">Banners sync immediately with Firestore `banners`.</span>
+                <button className="as-btn primary" onClick={() => void createBanner()} disabled={saving || banUploading}>
+                  <Plus size={13} /> {saving ? 'Saving…' : 'Create Banner'}
+                </button>
+              </div>
+              <div className="as-list">
+                {banners.map(b => (
+                  <div className="as-card" key={b.id}>
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center', flex: 1, minWidth: 220 }}>
+                      {b.imageUrl && (
+                        <img
+                          src={b.imageUrl}
+                          alt={b.title}
+                          style={{ width: 96, height: 48, objectFit: 'cover', borderRadius: 8, border: '1px solid #4b3264' }}
+                        />
+                      )}
+                      <div>
+                        <b style={{ fontSize: 12 }}>{b.title}</b>
+                        {b.subtitle && <div style={{ fontSize: 11, color: '#cfc0e2' }}>{b.subtitle}</div>}
+                        <small style={{ color: '#9c8ab5', fontSize: 10 }}>
+                          Placement: {b.placement} · Order #{b.order} · Status: {b.active ? 'Active' : 'Paused'}
+                        </small>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="as-btn" disabled={saving} onClick={() => void toggleBanner(b)}>
+                        {b.active ? 'Pause' : 'Activate'}
+                      </button>
+                      {confirmDelBannerId === b.id ? (
+                        <>
+                          <button className="as-btn danger" disabled={saving} onClick={() => void deleteBanner(b)}>Confirm</button>
+                          <button className="as-btn" onClick={() => setConfirmDelBannerId('')}>Cancel</button>
+                        </>
+                      ) : (
+                        <button className="as-btn danger" onClick={() => setConfirmDelBannerId(b.id)}>
+                          <Trash2 size={13} /> Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {!loading && banners.length === 0 && (
+                  <p className="as-desc">No banners created in Firestore yet.</p>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <h2>{current.title}</h2>
+              <p className="as-desc">{current.description}</p>
+              {loading ? (
+                <p className="as-desc">Loading live configuration from Alpha Mate Firestore…</p>
+              ) : (
+                <div className="as-fields">
+                  {current.fields.map(f => (
+                    <div className={'as-field ' + (f.type === 'toggle' ? 'toggle' : '')} key={f.key}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <label htmlFor={'setting-' + f.key}>{f.label}</label>
+                        {f.type === 'toggle' ? <p>{f.help}</p> : null}
+                      </div>
+                      {f.type === 'toggle' ? (
+                        <button
+                          id={'setting-' + f.key}
+                          role="switch"
+                          aria-checked={Boolean(values[f.key])}
+                          className={'as-switch ' + (values[f.key] ? 'on' : '')}
+                          onClick={() => set(f.key, !values[f.key])}
+                        >
+                          <i />
+                        </button>
+                      ) : f.type === 'select' ? (
+                        <select id={'setting-' + f.key} value={String(values[f.key])} onChange={e => set(f.key, e.target.value)}>
+                          {f.options?.map(o => <option key={o}>{o}</option>)}
+                        </select>
+                      ) : f.type === 'textarea' ? (
+                        <textarea id={'setting-' + f.key} value={String(values[f.key] ?? '')} onChange={e => set(f.key, e.target.value)} />
+                      ) : (
+                        <input
+                          id={'setting-' + f.key}
+                          type={f.type === 'number' ? 'number' : 'text'}
+                          min={f.min}
+                          step={f.step}
+                          value={String(values[f.key] ?? '')}
+                          onChange={e => set(f.key, f.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
+                        />
+                      )}
+                      <p>{f.type === 'toggle' ? '' : f.help}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="as-bottom">
+                <span className="as-hint">{changed.length} unsaved setting change(s) · Saved directly to Firestore</span>
+                <button className="as-btn primary" onClick={() => void save()} disabled={!dirty || saving}>
+                  <Save size={14} /> {saving ? 'Saving…' : `Save ${current.title}`}
+                </button>
+              </div>
+            </>
           )}
-          <div className="as-bottom">
-            <span className="as-hint">{changed.length} unsaved setting change(s) · Saved directly to Firestore</span>
-            <button className="as-btn primary" onClick={() => void save()} disabled={!dirty || saving}>
-              <Save size={14} /> {saving ? 'Saving…' : `Save ${current.title}`}
-            </button>
-          </div>
         </section>
       </div>
 

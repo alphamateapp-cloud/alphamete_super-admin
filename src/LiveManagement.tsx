@@ -23,6 +23,7 @@ type Room = {
   started: string;
   endedAt?: string;
   updatedAt?: string;
+  participants?: Array<{ uid: string; name: string; role: string }>;
   reason: string;
 };
 
@@ -534,6 +535,22 @@ export default function LiveManagement({ section = 'Live & Party Management' }: 
                   </div>
                 ))}
               </div>
+
+              {Array.isArray(selected.participants) && selected.participants.length > 0 && (
+                <div className="lm-info-box" style={{ marginTop: 10 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 6 }}>
+                    Room Participants &amp; Seats ({selected.participants.length})
+                  </div>
+                  <div style={{ display: 'grid', gap: 4, maxHeight: 130, overflowY: 'auto' }}>
+                    {selected.participants.map(p => (
+                      <div key={p.uid + p.role} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                        <span>{p.name}</span>
+                        <span style={{ opacity: 0.7 }}>{p.role} · {p.uid.slice(0, 10)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {selected.status === 'Active' ? (
                 <>

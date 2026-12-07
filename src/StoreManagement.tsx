@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   Gift, Plus, Search, Edit3, Copy, Trash2, Check, X, CheckCircle2, RefreshCw, AlertTriangle,
 } from 'lucide-react';
-import { auth, db, storage, formatFirestoreError, isPermissionError } from './adminFirebase';
+import { api } from './adminApi';
+import { auth, db, formatFirestoreError, isPermissionError } from './adminFirebase';
 import { logAudit } from './auditTrail';
 
 const kinds = ['Gifts', 'Frames', 'Entry Effects', 'Tags', 'Event Store', 'Packages & Bundles'] as const;
@@ -77,6 +77,7 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
   const [newCat, setNewCat] = useState('');
   const [modal, setModal] = useState(false);
   const [fileName, setFileName] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
 
   useEffect(() => {
     setKind(mapSectionToKind(section));
@@ -414,6 +415,7 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
       });
       setItemsByKind(prev => ({ ...prev, [x.kind]: prev[x.kind].filter(r => r.id !== x.id) }));
       if (draft?.id === x.id) setDraft(null);
+      setConfirmDeleteId('');
       notify(`Deleted ${x.name} from Firestore.`);
     } catch (err) {
       notify(formatFirestoreError(err, `${colName}/${x.id}`));
@@ -430,36 +432,38 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
     }
     setUploading(true);
     setFileName(file.name);
-    const isAnim = /\.(mp4|webm|svga)$/i.test(file.name);
+    const isAnim = /\.(mp4|webm|svga|gif)$/i.test(file.name);
     const detectedAnim = /\.mp4$/i.test(file.name) ? 'MP4' : /\.webm$/i.test(file.name) ? 'WEBM' : /\.svga$/i.test(file.name) ? 'SVGA' : /\.gif$/i.test(file.name) ? 'GIF' : draft.animation;
     try {
-      const safeKind = draft.kind.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-      const storageRef = ref(storage, `store_media/${safeKind}/${draft.id}/${Date.now()}_${file.name}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
+      const qs = new URLSearchParams({
+        giftId: draft.id,
+        kind: isAnim ? 'animation' : 'icon',
+        filename: file.name,
+      }).toString();
+      const res = await api.post(`/api/admin/gifts/media?${qs}`, file);
+      const url = String(res.data?.url || '').trim();
+      if (!res.data?.ok || !url) {
+        throw new Error(res.data?.error || 'Upload did not return a media URL.');
+      }
       setDraft(d => d ? ({
         ...d,
         imageUrl: isAnim ? d.imageUrl : url,
         animationUrl: isAnim ? url : d.animationUrl,
         animation: detectedAnim,
       }) : d);
-      notify('Media uploaded to Firebase Storage.');
+      notify(`${isAnim ? 'Animation' : 'Image'} uploaded & hosted successfully.`);
     } catch (err) {
       if (!isAnim && file.type.startsWith('image/')) {
         try {
           const dataUrl = await compressImageFileToDataUrl(file);
           setDraft(d => d ? ({ ...d, imageUrl: dataUrl }) : d);
-          notify('Icon prepared and ready to save to Firestore.');
+          notify('Icon optimized and ready to save to Firestore.');
           return;
         } catch {
           // Fall through to message below
         }
       }
-      notify(
-        isAnim
-          ? 'Firebase Storage blocked animation upload. Paste a hosted https:// Animation URL in the Media / Animation tab.'
-          : (err instanceof Error ? err.message : 'Failed to upload media. You can paste a direct Icon URL in the Media / Animation tab.'),
-      );
+      notify(err instanceof Error ? err.message : 'Failed to upload media. You can paste a direct HTTPS URL in Media / Animation.');
     } finally {
       setUploading(false);
     }
@@ -612,7 +616,27 @@ export default function StoreManagement({ section = 'Gifts' }: { section?: strin
                         <button title="Edit" onClick={e => { e.stopPropagation(); setDraft({ ...x }); }}><Edit3 /></button>
                         <button title="Duplicate" onClick={e => { e.stopPropagation(); void duplicateItem(x); }}><Copy /></button>
                         <button title="Toggle active" onClick={e => { e.stopPropagation(); void toggleItemStatus(x); }}>Ⅱ</button>
-                        <button title="Delete" onClick={e => { e.stopPropagation(); void removeItem(x); }}><Trash2 /></button>
+                        {confirmDeleteId === x.id ? (
+                          <>
+                            <button
+                              title="Confirm delete"
+                              disabled={saving}
+                              style={{ background: '#9f1239', color: '#fff', padding: '0 8px', width: 'auto', fontSize: 10 }}
+                              onClick={e => { e.stopPropagation(); void removeItem(x); }}
+                            >
+                              Delete
+                            </button>
+                            <button
+                              title="Cancel delete"
+                              style={{ padding: '0 6px', width: 'auto', fontSize: 10 }}
+                              onClick={e => { e.stopPropagation(); setConfirmDeleteId(''); }}
+                            >
+                              ✕
+                            </button>
+                          </>
+                        ) : (
+                          <button title="Delete" onClick={e => { e.stopPropagation(); setConfirmDeleteId(x.id); }}><Trash2 /></button>
+                        )}
                       </div>
                     </td>
                   </tr>

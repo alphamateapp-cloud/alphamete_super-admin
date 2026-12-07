@@ -17,6 +17,11 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
+    function isOwnerAdmin() {
+      return isVerifiedEmail()
+        && request.auth.token.email.lower() == 'alphamateapp@gmail.com';
+    }
+
     function isSuperAdmin() {
       return isVerifiedEmail()
         && (
@@ -129,6 +134,13 @@ service cloud.firestore {
         allow create: if isValidId(videoId) && (isAdmin() || isOwner(userId));
         allow update, delete: if isAdmin() || isOwner(userId);
       }
+
+      match /notifications/{notificationId} {
+        allow read: if isAdmin() || isOwner(userId);
+        allow create: if isAdmin() && isValidId(notificationId);
+        allow update: if isAdmin() || isOwner(userId);
+        allow delete: if isAdmin() || isOwner(userId);
+      }
     }
 
     // ── CollectionGroup Read/Write Support for Reels, Moments & Devices ──
@@ -156,18 +168,24 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    match /{path=**}/comments/{commentId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidId(commentId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin() || isDocOwner(resource.data);
+    }
+
     // ── Admin-Only Collections (Audit, RBAC, Security, Finance) ──────────
     match /admin_access/{accessId} {
-      allow get: if isAdmin() || (
+      allow get: if isOwnerAdmin() || (
         isVerifiedEmail() && (
           accessId == request.auth.token.email.lower()
           || accessId == request.auth.token.email.lower().replace('[.#$\\[\\]/]', '_')
           || accessId == request.auth.uid
         )
       );
-      allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(accessId);
-      allow update, delete: if isAdmin();
+      allow list: if isOwnerAdmin();
+      allow create: if isOwnerAdmin() && isValidId(accessId);
+      allow update, delete: if isOwnerAdmin();
     }
 
     match /admin_audit_logs/{logId} {
@@ -402,6 +420,30 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    match /announcements/{announcementId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(announcementId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /banners/{bannerId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidId(bannerId);
+      allow update, delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isAdmin() || (
+        isAuthenticated() && (
+          resource.data.get('targetUid', '') == request.auth.uid
+          || resource.data.get('audience', '') == 'All Users'
+        )
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(notificationId);
+      allow update, delete: if isAdmin();
+    }
+
     match /agencies/{agencyId} {
       allow read: if isAuthenticated();
       allow create: if isAdmin() && isValidId(agencyId);
@@ -427,6 +469,13 @@ service cloud.firestore {
       allow get: if isAdmin() || isDocOwner(resource.data);
       allow list: if isAdmin();
       allow create: if isValidId(reportId) && (isAdmin() || isDocOwner(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isAdmin() || isDocOwner(resource.data);
+      allow list: if isAdmin();
+      allow create: if isValidId(complaintId) && (isAdmin() || isDocOwner(request.resource.data));
       allow update, delete: if isAdmin();
     }
 

@@ -21,6 +21,7 @@ const modules = [
   'VIP & Level Management',
   'Transactions & Payments',
   'Support & Complaints',
+  'Device, IP & Location Security',
   'Admin & Staff Management',
   'Roles & Permissions',
   'Audit Logs',
@@ -175,6 +176,7 @@ export default function StaffAccessManagement({
         status: 'Active',
         visibleMenus: item.permissions,
         modulePermissions: item.permissions,
+        permissions: item.permissions.map(m => `${m}:Manage`),
         updatedBy: auth.currentUser?.email || 'Admin',
         updatedAt: serverTimestamp(),
       }, { merge: true });
@@ -227,6 +229,7 @@ export default function StaffAccessManagement({
         status: draft.status,
         visibleMenus: draft.permissions,
         modulePermissions: draft.permissions,
+        permissions: draft.permissions.map(m => `${m}:Manage`),
         updatedBy: auth.currentUser?.email || 'Admin',
         updatedAt: serverTimestamp(),
       }, { merge: true });

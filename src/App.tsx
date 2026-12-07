@@ -15,7 +15,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
   Coins,
   Crown,
   Gift,
@@ -92,7 +91,7 @@ const navItems: NavItem[] = [
     icon: ShoppingBag,
     children: [
       'Store Items',
-      'Gift Management',
+      'Gift Store',
       'Frame Management',
       'Entry Effects',
       'Tag Management',
@@ -100,7 +99,8 @@ const navItems: NavItem[] = [
       'Packages & Bundles',
       'Coin Packages',
       'VIP Plans',
-      'Promotions',      'Transactions',
+      'Promotions',
+      'Transactions',
     ],
   },
   { label: 'Moderator Management', icon: ShieldCheck },
@@ -141,6 +141,7 @@ type PlatformUser = {
   username: string;
   uid: string;
   avatar: string;
+  photoUrl: string;
   verified: boolean;
   level: number;
   vip: number;
@@ -152,6 +153,16 @@ type PlatformUser = {
   status: 'Active' | 'Suspended' | 'Blocked' | 'Deleted';
   email: string;
   phone: string;
+  createdAt: string;
+  lastSeenAt: string;
+  warningCount: number;
+};
+
+type UserHistoryData = {
+  transactions: Array<{ id: string; type: string; direction: string; amount: number; balanceBefore: number; balanceAfter: number; reason: string; createdBy: string; createdAt: string }>;
+  warnings: Array<{ id: string; message: string; source: string; createdBy: string; createdAt: string }>;
+  deviceSessions: Array<{ id: string; deviceId: string; deviceModel: string; ipAddress: string; location: string; isLocked: boolean; lastSeenAt: string }>;
+  audit: Array<{ id: string; action: string; description: string; createdBy: string; createdAt: string }>;
 };
 
 type DashboardData = {
@@ -181,6 +192,7 @@ const emptyUser: PlatformUser = {
   username: '',
   uid: '',
   avatar: 'U',
+  photoUrl: '',
   verified: false,
   level: 0,
   vip: 0,
@@ -192,9 +204,14 @@ const emptyUser: PlatformUser = {
   status: 'Active',
   email: '',
   phone: '',
+  createdAt: '',
+  lastSeenAt: '',
+  warningCount: 0,
 };
 
 const formatCoins = (value: number) => value.toLocaleString('en-US');
+const makeRequestId = (prefix: string) =>
+  `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
 type UserWarningRow = {
   id: string;
@@ -237,6 +254,13 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
   const [blueTickMinLevel, setBlueTickMinLevel] = useState(30);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyData, setHistoryData] = useState<UserHistoryData>({
+    transactions: [],
+    warnings: [],
+    deviceSessions: [],
+    audit: [],
+  });
 
   useEffect(() => {
     if (section === 'User Warnings') setTab('User Warnings');
@@ -245,13 +269,38 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
     setPage(1);
   }, [section]);
 
+  const loadUserHistory = async (userId: string) => {
+    if (!userId) return;
+    setHistoryLoading(true);
+    try {
+      const res = await api.get(`/api/admin/users/${encodeURIComponent(userId)}/history`);
+      const d = res.data || {};
+      setHistoryData({
+        transactions: Array.isArray(d.transactions) ? d.transactions : [],
+        warnings: Array.isArray(d.warnings) ? d.warnings : [],
+        deviceSessions: Array.isArray(d.deviceSessions) ? d.deviceSessions : [],
+        audit: Array.isArray(d.audit) ? d.audit : [],
+      });
+    } catch {
+      setHistoryData({ transactions: [], warnings: [], deviceSessions: [], audit: [] });
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (editTab === 'Activity' && selectedId) {
+      void loadUserHistory(selectedId);
+    }
+  }, [editTab, selectedId]);
+
   const loadAll = async () => {
     setUsersLoading(true);
     setWarningsLoading(true);
     setUsersError('');
     try {
       const [response, warnRes] = await Promise.all([
-        api.get('/api/admin/users?limit=200'),
+        api.get('/api/admin/users?limit=500'),
         api.get('/api/admin/user-warnings').catch(() => ({ data: { ok: false, warnings: [] } })),
       ]);
       const payload = response.data as { users?: Array<Record<string, unknown>>; totalCount?: number; message?: string };
@@ -261,19 +310,28 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
         const name = String(value('displayName', 'name', 'fullName') || 'Unnamed User');
         const username = String(value('username', 'userName', 'handle') || '');
         const uid = String(value('uniqueId', 'uid', 'userId') || record.id || '');
+        const photoUrl = String(value('photoURL', 'photoUrl', 'avatarUrl', 'profileImage', 'profileImageUrl', 'avatar') || '');
         const numeric = (...keys: string[]) => Number(value(...keys) || 0);
         const boolean = (...keys: string[]) => Boolean(value(...keys));
         const statusValue = String(value('status') || (value('isBlocked') === true ? 'Blocked' : value('isSuspended') === true ? 'Suspended' : value('isActive') === false ? 'Suspended' : 'Active'));
+        const createdRaw = value('createdAt', 'createdAtMs');
+        const lastSeenRaw = value('lastSeenAt', 'lastSeenAtMs');
+        const createdAt = typeof createdRaw === 'number' ? new Date(createdRaw).toISOString() : String(createdRaw || '');
+        const lastSeenAt = typeof lastSeenRaw === 'number' ? new Date(lastSeenRaw).toISOString() : String(lastSeenRaw || '');
         return {
           id: String(record.id || uid), name, username, uid,
           avatar: name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'U',
+          photoUrl: /^https?:\/\//i.test(photoUrl) ? photoUrl : '',
           verified: boolean('isVerified', 'verified', 'blueTick'),
           level: numeric('level', 'currentLevel'), vip: numeric('vip', 'vipLevel'),
           earned: numeric('totalEarned', 'earnedCoins'), spent: numeric('totalSpent', 'spentCoins'),
-          current: numeric('coins', 'coinBalance'), party: boolean('isPartyEnabled', 'partyEnabled'),
+          current: numeric('coins', 'coinBalance', 'diamonds'), party: boolean('isPartyEnabled', 'partyEnabled'),
           live: boolean('isLive', 'liveEnabled'),
           status: /block|ban/i.test(statusValue) || value('isBlocked') === true ? 'Blocked' as const : /suspend/i.test(statusValue) || value('isSuspended') === true ? 'Suspended' as const : /deleted/i.test(statusValue) || value('isDeleted') === true ? 'Deleted' as const : 'Active' as const,
-          email: String(value('email','emailAddress') || ''), phone: String(value('phoneNumber','phone','mobile') || ''),
+          email: String(value('email', 'emailAddress') || ''), phone: String(value('phoneNumber', 'phone', 'mobile') || ''),
+          createdAt,
+          lastSeenAt,
+          warningCount: numeric('warningCount'),
         };
       });
       setUsers(rows);
@@ -344,9 +402,52 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
   const adjustCoins = async (userId: string, mode: string, value: number) => {
     const user = users.find(item => item.id === userId);
     if (!user) return;
-    const next = mode === 'add' ? user.current + value : mode === 'zero' ? 0 : Math.max(0, user.current - value);
-    await persistPatch(userId, {coins:next}, 'Coin balance updated in Firestore.');
-    setModal(null); setAmount('');
+    setSaving(true);
+    try {
+      const action = mode === 'add' ? 'add' : mode === 'zero' ? 'zero' : 'deduct';
+      const res = await api.post('/api/admin/coins/user-adjust', {
+        userId,
+        action,
+        amount: action === 'zero' ? 0 : Math.floor(Math.abs(value)),
+        reason: warningText.trim() || `User Management (${action})`,
+        requestId: makeRequestId('usr_coin'),
+      });
+      if (!res.data?.ok) throw new Error(res.data?.error || 'Could not adjust coins.');
+      const next = Number(res.data.balance ?? (mode === 'add' ? user.current + value : mode === 'zero' ? 0 : Math.max(0, user.current - value)));
+      setUsers(current => current.map(u => (u.id === userId ? { ...u, current: next } : u)));
+      setDraft(current => (current.id === userId ? { ...current, current: next } : current));
+      notify('Coin balance updated atomically & logged to Firestore ledger.');
+      setModal(null);
+      setAmount('');
+      setWarningText('');
+      if (editTab === 'Activity') void loadUserHistory(userId);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not update coin balance.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const runBulkStatus = async (nextStatus: 'Active' | 'Suspended' | 'Blocked') => {
+    const targets = selectedRows.length ? selectedRows : selectedId ? [selectedId] : [];
+    if (!targets.length) return;
+    setSaving(true);
+    try {
+      for (const uid of targets) {
+        await api.put('/api/admin/users/' + encodeURIComponent(uid), {
+          status: nextStatus,
+          reason: warningText.trim() || `Bulk ${nextStatus}`,
+        });
+      }
+      setUsers(current => current.map(u => (targets.includes(u.id) ? { ...u, status: nextStatus } : u)));
+      notify(`Updated ${targets.length} user(s) to ${nextStatus} in Firestore.`);
+      setModal(null);
+      setWarningText('');
+      setSelectedRows([]);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Bulk action failed.');
+    } finally {
+      setSaving(false);
+    }
   };
   const toggleBlueTick = async (userId: string) => {
     const user = users.find(item => item.id === userId);
@@ -370,8 +471,8 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
   const toggleAll = () => setSelectedRows(selectedRows.length === filtered.length ? [] : filtered.map(user => user.id));
 
   const exportUsersCsv = () => {
-    const headers = ['id', 'name', 'username', 'uid', 'email', 'phone', 'level', 'vip', 'coins', 'status'];
-    const csv = [headers.join(','), ...filtered.map(u => [u.id, u.name, u.username, u.uid, u.email, u.phone, u.level, u.vip, u.current, u.status].map(v => JSON.stringify(String(v ?? ''))).join(','))].join('\n');
+    const headers = ['id', 'name', 'username', 'uid', 'email', 'phone', 'level', 'vip', 'coins', 'status', 'createdAt'];
+    const csv = [headers.join(','), ...filtered.map(u => [u.id, u.name, u.username, u.uid, u.email, u.phone, u.level, u.vip, u.current, u.status, u.createdAt].map(v => JSON.stringify(String(v ?? ''))).join(','))].join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = 'alpha-mate-users.csv'; a.click(); URL.revokeObjectURL(url);
     notify(`Exported ${filtered.length} Firestore users to CSV.`);
@@ -488,7 +589,7 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
                   <tbody>
                     {paginatedUsers.map(user => <tr key={user.id} className={selectedId===user.id?'selected-user-row':''}>
                       <td><input type="checkbox" checked={selectedRows.includes(user.id)} onChange={()=>toggleRow(user.id)}/></td>
-                      <td><button className="user-identity" onClick={()=>openEdit(user)}><span className="user-avatar">{user.avatar}</span><span className="user-identity-text"><b>{user.name} {user.verified && <BadgeCheck size={13}/>}</b><small>@{user.username}</small><small>UID: {user.uid}</small></span></button></td>
+                      <td><button className="user-identity" onClick={()=>openEdit(user)}><span className="user-avatar" style={{overflow:'hidden'}}>{user.photoUrl ? <img src={user.photoUrl} alt={user.name} style={{width:'100%',height:'100%',objectFit:'cover',borderRadius:'50%'}}/> : user.avatar}</span><span className="user-identity-text"><b>{user.name} {user.verified && <BadgeCheck size={13}/>}</b><small>{user.username ? '@'+user.username : user.email || '—'}</small><small>UID: {user.uid}{user.createdAt ? ' · Joined ' + new Date(user.createdAt).toLocaleDateString() : ''}</small></span></button></td>
                       <td><span className="level-chip">Lv. {user.level}</span></td>
                       <td><span className={'vip-chip '+(user.vip>=5?'vip-high':'')}>{user.vip>0?<><Crown size={13}/> VIP {user.vip}</>:'No VIP'}</span></td>
                       <td><button className={'blue-tick-toggle '+(user.verified?'enabled':'')} onClick={()=>toggleBlueTick(user.id)} title={user.verified?'Remove Blue Tick':'Grant Blue Tick'}><BadgeCheck size={15}/><span>{user.verified?'ON':'OFF'}</span></button></td>
@@ -513,14 +614,15 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
           <div className="user-editor-header"><h2>Edit User Details</h2>{selectedUser.id && <button onClick={()=>openEdit(selectedUser)} aria-label="Refresh selected user"><RotateCcw size={15}/></button>}</div>
           {selectedUser.id ? (
             <>
-              <div className="selected-user-summary"><div className="user-avatar large">{selectedUser.avatar}</div><div className="selected-user-meta"><strong>{selectedUser.name} {selectedUser.verified && <BadgeCheck size={14}/>}</strong><span>@{selectedUser.username}</span><small>UID: {selectedUser.uid}</small></div><span className={'user-status '+(selectedUser.status==='Active'?'status-active':'status-suspended')}>{selectedUser.status}</span></div>
-              <div className="editor-tabs">{['Profile','Coins','Level & VIP','Actions'].map(item=><button key={item} className={editTab===item?'active':''} onClick={()=>{setEditTab(item);setDraft({...selectedUser});}}>{item}</button>)}</div>
+              <div className="selected-user-summary"><div className="user-avatar large" style={{overflow:'hidden'}}>{selectedUser.photoUrl ? <img src={selectedUser.photoUrl} alt={selectedUser.name} style={{width:'100%',height:'100%',objectFit:'cover',borderRadius:'50%'}}/> : selectedUser.avatar}</div><div className="selected-user-meta"><strong>{selectedUser.name} {selectedUser.verified && <BadgeCheck size={14}/>}</strong><span>{selectedUser.username ? '@'+selectedUser.username : selectedUser.email || '—'}</span><small>UID: {selectedUser.uid}{selectedUser.createdAt ? ' · Joined ' + new Date(selectedUser.createdAt).toLocaleDateString() : ''}</small></div><span className={'user-status '+(selectedUser.status==='Active'?'status-active':selectedUser.status==='Blocked'?'status-blocked':'status-suspended')}>{selectedUser.status}</span></div>
+              <div className="editor-tabs">{['Profile','Coins','Level & VIP','Activity','Actions'].map(item=><button key={item} className={editTab===item?'active':''} onClick={()=>{setEditTab(item);setDraft({...selectedUser});}}>{item}</button>)}</div>
 
               {editTab==='Profile' && <div className="editor-fields">
                 <label>Full Name<input value={draft.id===selectedUser.id?draft.name:selectedUser.name} onChange={e=>updateDraft('name',e.target.value)}/></label>
                 <label>Username<div className="input-prefix"><span>@</span><input value={draft.username} onChange={e=>updateDraft('username',e.target.value)}/></div></label>
                 <label>Email<div className="input-prefix"><Mail size={15}/><input type="email" value={draft.email} onChange={e=>updateDraft('email',e.target.value)}/></div></label>
                 <label>Phone Number<div className="input-prefix"><Phone size={15}/><input value={draft.phone} onChange={e=>updateDraft('phone',e.target.value)}/></div></label>
+                <div className="field-hint">Registered: {selectedUser.createdAt ? new Date(selectedUser.createdAt).toLocaleString() : 'Not recorded'} · Last seen: {selectedUser.lastSeenAt ? new Date(selectedUser.lastSeenAt).toLocaleString() : '—'}</div>
                 <div className="blue-tick-editor-row"><div><b><BadgeCheck size={15}/> Verified Blue Tick</b><small>Manually grant or remove the blue verification badge.</small></div><button className={'user-toggle '+(draft.verified?'on':'')} onClick={()=>updateDraft('verified',!draft.verified)}><i/></button></div>
               </div>}
 
@@ -528,13 +630,62 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
                 <div className="coin-balance-box"><span>Current coin balance</span><strong>{formatCoins(selectedUser.current)}</strong></div>
                 <label>Earned Coins<input value={formatCoins(draft.earned)} readOnly/></label><label>Spent Coins<input value={formatCoins(draft.spent)} readOnly/></label>
                 <label>Current Balance<input type="number" value={draft.current} onChange={e=>updateDraft('current',Number(e.target.value))}/></label>
-                <p className="field-hint">Earned and spent totals are read-only ledger totals. Use Current Balance or Quick Actions to update coins in Firestore.</p>
+                <p className="field-hint">Earned and spent totals are read-only ledger totals. Use Quick Actions below for atomic ledger-tracked coin additions or deductions.</p>
               </div>}
 
               {editTab==='Level & VIP' && <div className="editor-fields">
                 <label>Level<select value={draft.level} onChange={e=>updateDraft('level',Number(e.target.value))}>{Array.from({length:101},(_,i)=><option key={i} value={i}>Level {i}</option>)}</select></label>
                 <label>VIP Status<select value={draft.vip} onChange={e=>updateDraft('vip',Number(e.target.value))}><option value={0}>No VIP</option>{Array.from({length:12},(_,i)=><option key={i} value={i+1}>VIP {i+1}</option>)}</select></label>
                 <p className="field-hint">Changes to Level (0–100) and VIP (1–12) save directly to this user's Firestore document.</p>
+              </div>}
+
+              {editTab==='Activity' && <div className="editor-fields" style={{maxHeight:'340px',overflowY:'auto'}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                  <b style={{fontSize:'12px',letterSpacing:'0.04em',textTransform:'uppercase',opacity:0.75}}>Live Firestore Activity History</b>
+                  <button className="user-outline-btn" style={{padding:'4px 8px',fontSize:'12px'}} onClick={()=>void loadUserHistory(selectedUser.id)} disabled={historyLoading}><RotateCcw size={13}/></button>
+                </div>
+                {historyLoading ? (
+                  <p className="field-hint">Loading transactions, warnings & device history…</p>
+                ) : (
+                  <>
+                    <div>
+                      <small style={{fontWeight:600,opacity:0.8}}>Coin Transactions ({historyData.transactions.length})</small>
+                      {historyData.transactions.length === 0 ? <p className="field-hint">No coin transactions recorded.</p> : historyData.transactions.slice(0, 8).map(t => (
+                        <div key={t.id} style={{padding:'6px 8px',marginTop:'4px',borderRadius:'8px',background:'rgba(255,255,255,0.03)',fontSize:'12px'}}>
+                          <b>{t.type}</b> · {formatCoins(t.amount)} coins ({formatCoins(t.balanceBefore)} → {formatCoins(t.balanceAfter)})
+                          <div style={{opacity:0.65}}>{t.reason || '—'} · {t.createdAt ? new Date(t.createdAt).toLocaleString() : ''}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div>
+                      <small style={{fontWeight:600,opacity:0.8}}>Warnings ({historyData.warnings.length})</small>
+                      {historyData.warnings.length === 0 ? <p className="field-hint">No warnings issued.</p> : historyData.warnings.slice(0, 5).map(w => (
+                        <div key={w.id} style={{padding:'6px 8px',marginTop:'4px',borderRadius:'8px',background:'rgba(245,158,11,0.08)',fontSize:'12px'}}>
+                          <b>{w.message}</b>
+                          <div style={{opacity:0.65}}>By {w.createdBy || 'Admin'} · {w.createdAt ? new Date(w.createdAt).toLocaleString() : ''}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div>
+                      <small style={{fontWeight:600,opacity:0.8}}>Device Sessions ({historyData.deviceSessions.length})</small>
+                      {historyData.deviceSessions.length === 0 ? <p className="field-hint">No device sessions logged yet.</p> : historyData.deviceSessions.slice(0, 5).map(d => (
+                        <div key={d.id} style={{padding:'6px 8px',marginTop:'4px',borderRadius:'8px',background:'rgba(255,255,255,0.03)',fontSize:'12px'}}>
+                          <b>{d.deviceModel || d.deviceId}</b> {d.isLocked ? '· 🔒 Locked' : ''}
+                          <div style={{opacity:0.65}}>IP: {d.ipAddress || '—'}{d.location ? ` · ${d.location}` : ''}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div>
+                      <small style={{fontWeight:600,opacity:0.8}}>Admin Audit Trail ({historyData.audit.length})</small>
+                      {historyData.audit.length === 0 ? <p className="field-hint">No admin audit entries yet.</p> : historyData.audit.slice(0, 5).map(a => (
+                        <div key={a.id} style={{padding:'6px 8px',marginTop:'4px',borderRadius:'8px',background:'rgba(255,255,255,0.03)',fontSize:'12px'}}>
+                          <b>{a.action}</b> · {a.description}
+                          <div style={{opacity:0.65}}>{a.createdBy} · {a.createdAt ? new Date(a.createdAt).toLocaleString() : ''}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>}
 
               {editTab==='Actions' && <div className="editor-fields">
@@ -565,14 +716,20 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
       {modal && <div className="user-modal-backdrop" onClick={()=>setModal(null)}><div className="user-action-modal" onClick={e=>e.stopPropagation()}>
         <button className="user-modal-close" onClick={()=>setModal(null)}><X size={18}/></button>
         <div className="user-modal-icon"><Shield size={22}/></div>
-        <h3>{modal.title}</h3><p>Selected user: <b>{activeModalUser.name}</b> · UID {activeModalUser.uid}</p>
-        {modal.type==='Add Coins' || modal.type==='Minus Coins' ? <><label>Coin amount<input type="number" min="1" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Enter coin amount"/></label><button className="user-primary-btn full" disabled={!amount || Number(amount)<=0} onClick={()=>adjustCoins(activeModalUser.id,modal.type==='Add Coins'?'add':'minus',Number(amount))}>Confirm {modal.type}</button></> :
-        modal.type==='Set Coins to Zero' ? <><p>This will set the selected user's current Firestore balance to zero.</p><button className="user-danger-btn full" onClick={()=>adjustCoins(activeModalUser.id,'zero',0)}>Confirm Set to Zero</button></> :
-        modal.type==='Issue Warning' ? <><label>Warning message<textarea value={warningText} onChange={e=>setWarningText(e.target.value)} placeholder="Enter the reason for this warning..."/></label><button className="user-primary-btn full" disabled={!warningText.trim()} onClick={()=>void issueWarning(activeModalUser.id)}>Issue Warning</button></> :
-        modal.type==='Suspend User' || modal.type==='Reactivate User' ? <><label>Reason (optional)<textarea value={warningText} onChange={e=>setWarningText(e.target.value)}/></label><p>This action will be saved to the selected user's Firestore record.</p><button className="user-danger-btn full" onClick={()=>toggleSuspend(activeModalUser.id)}>Confirm {modal.type}</button></> :
-        modal.type==='Block User' || modal.type==='Unblock User' ? <><label>Reason (optional)<textarea value={warningText} onChange={e=>setWarningText(e.target.value)}/></label><p>This updates the user's blocked state directly in Firestore.</p><button className="user-danger-btn full" onClick={()=>toggleBlock(activeModalUser.id)}>Confirm {modal.type}</button></> :
-        modal.type==='Delete User' ? <><p>This marks the account Deleted and inactive in Firestore. The record is retained for audit.</p><button className="user-danger-btn full" onClick={()=>void deleteUser(activeModalUser.id)}>Confirm Delete (Soft)</button></> :
-        <><div className="bulk-action-list"><button onClick={()=>{setModal({type:'Issue Warning',userId:activeModalUser.id,title:'Issue Warning'});}}>Issue warning</button><button onClick={()=>{setModal({type:activeModalUser.status==='Active'?'Suspend User':'Reactivate User',userId:activeModalUser.id,title:activeModalUser.status==='Active'?'Suspend User':'Reactivate User'});}}> {activeModalUser.status==='Active'?'Suspend account':'Reactivate account'}</button><button onClick={()=>{setModal({type:'Add Coins',userId:activeModalUser.id,title:'Add Coins'});}}>Adjust coins</button><button onClick={()=>{setModal(null);setEditTab('Profile');}}>Edit profile in side panel</button></div><button className="user-outline-btn full" onClick={()=>setModal(null)}>Close</button></>}
+        <h3>{modal.title}</h3>
+        {modal.type==='bulk' ? (
+          <p>Selected rows: <b>{selectedRows.length || 1} user(s)</b></p>
+        ) : (
+          <p>Selected user: <b>{activeModalUser.name}</b> · UID {activeModalUser.uid}</p>
+        )}
+        {modal.type==='Add Coins' || modal.type==='Minus Coins' ? <><label>Coin amount<input type="number" min="1" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Enter coin amount"/></label><label>Reason (audit log)<input value={warningText} onChange={e=>setWarningText(e.target.value)} placeholder="Optional reason for coin ledger"/></label><button className="user-primary-btn full" disabled={saving || !amount || Number(amount)<=0} onClick={()=>void adjustCoins(activeModalUser.id,modal.type==='Add Coins'?'add':'minus',Number(amount))}>{saving ? 'Processing…' : `Confirm ${modal.type}`}</button></> :
+        modal.type==='Set Coins to Zero' ? <><p>This will reset the selected user's Firestore balance to zero and write an atomic ledger entry.</p><label>Reason (audit log)<input value={warningText} onChange={e=>setWarningText(e.target.value)} placeholder="Reason for resetting balance"/></label><button className="user-danger-btn full" disabled={saving} onClick={()=>void adjustCoins(activeModalUser.id,'zero',0)}>{saving ? 'Processing…' : 'Confirm Set to Zero'}</button></> :
+        modal.type==='Issue Warning' ? <><label>Warning message<textarea value={warningText} onChange={e=>setWarningText(e.target.value)} placeholder="Enter the reason for this warning..."/></label><button className="user-primary-btn full" disabled={saving || !warningText.trim()} onClick={()=>void issueWarning(activeModalUser.id)}>{saving ? 'Saving…' : 'Issue Warning'}</button></> :
+        modal.type==='Suspend User' || modal.type==='Reactivate User' ? <><label>Reason (optional)<textarea value={warningText} onChange={e=>setWarningText(e.target.value)}/></label><p>This action will be saved to the selected user's Firestore record.</p><button className="user-danger-btn full" disabled={saving} onClick={()=>void toggleSuspend(activeModalUser.id)}>{saving ? 'Saving…' : `Confirm ${modal.type}`}</button></> :
+        modal.type==='Block User' || modal.type==='Unblock User' ? <><label>Reason (optional)<textarea value={warningText} onChange={e=>setWarningText(e.target.value)}/></label><p>This updates the user's blocked state directly in Firestore.</p><button className="user-danger-btn full" disabled={saving} onClick={()=>void toggleBlock(activeModalUser.id)}>{saving ? 'Saving…' : `Confirm ${modal.type}`}</button></> :
+        modal.type==='Delete User' ? <><p>This marks the account Deleted and inactive in Firestore. The record is retained for audit.</p><button className="user-danger-btn full" disabled={saving} onClick={()=>void deleteUser(activeModalUser.id)}>{saving ? 'Deleting…' : 'Confirm Delete (Soft)'}</button></> :
+        modal.type==='bulk' ? <><label>Reason for bulk action (optional)<input value={warningText} onChange={e=>setWarningText(e.target.value)} placeholder="Admin bulk moderation reason"/></label><div className="bulk-action-list"><button disabled={saving} onClick={()=>void runBulkStatus('Active')}>Reactivate Selected ({selectedRows.length || 1})</button><button disabled={saving} onClick={()=>void runBulkStatus('Suspended')}>Suspend Selected ({selectedRows.length || 1})</button><button disabled={saving} onClick={()=>void runBulkStatus('Blocked')}>Block Selected ({selectedRows.length || 1})</button></div><button className="user-outline-btn full" onClick={()=>setModal(null)}>Close</button></> :
+        <><div className="bulk-action-list"><button onClick={()=>{setModal({type:'Issue Warning',userId:activeModalUser.id,title:'Issue Warning'});}}>Issue warning</button><button onClick={()=>{setModal({type:activeModalUser.status==='Active'?'Suspend User':'Reactivate User',userId:activeModalUser.id,title:activeModalUser.status==='Active'?'Suspend User':'Reactivate User'});}}> {activeModalUser.status==='Active'?'Suspend account':'Reactivate account'}</button><button onClick={()=>{setModal({type:activeModalUser.status==='Blocked'?'Unblock User':'Block User',userId:activeModalUser.id,title:activeModalUser.status==='Blocked'?'Unblock User':'Block User'});}}>{activeModalUser.status==='Blocked'?'Unblock user':'Block user'}</button><button onClick={()=>{setModal({type:'Add Coins',userId:activeModalUser.id,title:'Add Coins'});}}>Adjust coins</button><button onClick={()=>{setModal(null);setEditTab('Activity');}}>View activity history</button></div><button className="user-outline-btn full" onClick={()=>setModal(null)}>Close</button></>}
       </div></div>}
       {toast && <div className="user-toast"><CheckCircle size={16}/>{toast}</div>}
     </div>
@@ -581,15 +738,23 @@ function UserManagement({ section = 'All Users' }: { section?: string }) {
 
 function AdminWorkspace() {
   const [activeNav, setActiveNav] = useState('Dashboard');
-  const [accessRole, setAccessRole] = useState('Super Admin');
-  const [allowedModules, setAllowedModules] = useState<string[]>(navItems.map(item => item.label));
-  const handleAccessChange = (role: string, permissions: string[]) => { setAccessRole(role); setAllowedModules(role === 'Super Admin' ? navItems.map(item => item.label) : permissions); };
+  const [accessRole, setAccessRole] = useState(() =>
+    (auth.currentUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com' ? 'Super Admin' : 'Admin',
+  );
+  const [allowedModules, setAllowedModules] = useState<string[]>(() =>
+    (auth.currentUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com'
+      ? navItems.map(item => item.label)
+      : navItems.filter(i => !['Admin & Staff Management', 'Roles & Permissions'].includes(i.label)).map(i => i.label),
+  );
+  const handleAccessChange = (role: string, permissions: string[]) => {
+    setAccessRole(role);
+    setAllowedModules(role === 'Super Admin' ? navItems.map(item => item.label) : permissions);
+  };
   const [expanded, setExpanded] = useState<string[]>(['User Management']);
   const [query, setQuery] = useState('');
   const [range, setRange] = useState('Last 7 Days');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
-  const [showQuickInfo, setShowQuickInfo] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
   const [dashLoading, setDashLoading] = useState(true);
   const [dashError, setDashError] = useState('');
@@ -614,11 +779,37 @@ function AdminWorkspace() {
     growthSeries: [],
   });
 
-  const loadDashboard = async () => {
-    setDashLoading(true);
+  useEffect(() => {
+    let active = true;
+    api
+      .get('/api/admin/access')
+      .then(res => {
+        if (!active) return;
+        const d = res.data as { isOwner?: boolean; role?: string; visibleMenus?: string[] };
+        if (d.isOwner) {
+          setAccessRole('Super Admin');
+          setAllowedModules(navItems.map(i => i.label));
+        } else {
+          setAccessRole(d.role || 'Sub Admin');
+          if (Array.isArray(d.visibleMenus) && d.visibleMenus.length > 0) {
+            setAllowedModules(d.visibleMenus);
+          }
+        }
+      })
+      .catch(() => {
+        // Keep safe defaults computed from current email
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadDashboard = async (silent = false) => {
+    if (!silent) setDashLoading(true);
     setDashError('');
     try {
-      const response = await api.get<DashboardData>('/api/admin/dashboard');
+      const rangeCode = range === 'Today' ? '1d' : range === 'Last 30 Days' || range === 'This Month' ? '30d' : '7d';
+      const response = await api.get<DashboardData>(`/api/admin/dashboard?range=${rangeCode}`);
       const d = response.data;
       setDashboard({
         totalUsers: Number(d.totalUsers || 0),
@@ -643,13 +834,17 @@ function AdminWorkspace() {
     } catch (err: any) {
       setDashError(err?.message || 'Unable to load dashboard metrics from Firestore.');
     } finally {
-      setDashLoading(false);
+      if (!silent) setDashLoading(false);
     }
   };
 
   useEffect(() => {
     void loadDashboard();
-  }, [range]);
+    const timer = window.setInterval(() => {
+      if (activeNav === 'Dashboard') void loadDashboard(true);
+    }, 25000);
+    return () => window.clearInterval(timer);
+  }, [range, activeNav]);
 
   const liveNotifications = useMemo(() => {
     const items: string[] = [];
@@ -1255,32 +1450,8 @@ function AdminWorkspace() {
           );
         })()}
       </main>
-
-      {showQuickInfo && (
-        <div className="modal-backdrop" onClick={() => setShowQuickInfo('')}>
-          <div className="info-modal" onClick={e => e.stopPropagation()}>
-            <button
-              className="modal-close icon-button"
-              onClick={() => setShowQuickInfo('')}
-              aria-label="Close"
-            >
-              <X size={18} />
-            </button>
-            <div className="modal-symbol">
-              <CircleHelp size={23} />
-            </div>
-            <h3>Coming in the next step</h3>
-            <p>{showQuickInfo}</p>
-            <button
-              className="primary-button"
-              onClick={() => setShowQuickInfo('')}
-            >
-              Got it
-            </button>
-          </div>
-        </div>
-      )}
-    </div>  );
+    </div>
+  );
 }
 
 export default function App() {
